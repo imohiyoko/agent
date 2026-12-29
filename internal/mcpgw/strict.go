@@ -24,6 +24,11 @@ func decodeStrict(b []byte, m *message) error {
 	if err := checkKeys(json.NewDecoder(bytes.NewReader(b))); err != nil {
 		return err
 	}
+	return decodeExact(b, m)
+}
+
+// decodeExact decodes one JSON-RPC message by its exact field names.
+func decodeExact(b []byte, m *message) error {
 	var f map[string]json.RawMessage
 	if err := json.Unmarshal(b, &f); err != nil {
 		return err

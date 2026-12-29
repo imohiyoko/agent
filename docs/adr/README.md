@@ -16,4 +16,5 @@
 | [0008](0008-orchestrator-as-nsctl-api-client-and-run-events.md) | orchestrator は nsctl の API の客にし、実行の途中の報告は nsctl が実行ごとに溜める | Accepted |
 | [0010](0010-hide-host-services-from-the-sandbox.md) | サンドボックスから、外で動く常駐のサービス(Linux の unix socket、macOS の Mach サービス)に頼めないようにする | Accepted |
 | [0011](0011-private-addresses-need-a-declaration.md) | 社内や自宅の網のアドレスには、宣言に `private: true` と書いた宛先だけ繋げる | Accepted |
+| [0012](0012-macos-callers-and-run-ports.md) | macOS では、proxy と gateway に繋いできた利用者を確かめ、口を実行ごとに分ける | Accepted |
 | [0013](0013-hide-home-by-default.md) | HOME を既定で隠し、見せる場所を宣言する | Accepted |

@@ -56,6 +56,8 @@ type Server struct {
 	// proxyHook adjusts each proxy before it serves (tests only).
 	proxyHook func(*egress.Proxy)
 
+	ports portPicker // loopback ports (macOS)
+
 	mu   sync.Mutex
 	nss  map[string]*nsRuntime
 	runs *runs
@@ -159,11 +161,11 @@ func (s *Server) listen(name, kind string) (net.Listener, string, int, error) {
 		l, err := net.Listen("unix", p)
 		return l, p, 0, err
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, port, err := s.ports.listen()
 	if err != nil {
 		return nil, "", 0, err
 	}
-	return l, "", l.Addr().(*net.TCPAddr).Port, nil
+	return newOwnedListener(l, s.refused(name)), "", port, nil
 }
 
 func (s *Server) startNamespace(parent context.Context, ns *spec.Namespace, errc chan<- error) error {
@@ -428,19 +430,33 @@ func (l launch) argv(a *spec.Agent) []string {
 	out := make([]string, 0, len(a.Command))
 	for _, arg := range a.Command {
 		if arg == spec.PromptPlaceholder {
-			arg = l.Prompt
+			arg = promptArg(l.Prompt)
 		}
 		out = append(out, arg)
 	}
 	return out
 }
 
-// agentCommand prepares a sandboxed agent run.
-func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, l launch, runID string) (*exec.Cmd, error) {
+// promptArg keeps an agent's command line parser from reading a prompt as one
+// of its options ("--dangerously-..."): a prompt that starts with "-" gets a
+// space in front. A model reads both the same.
+func promptArg(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return " " + p
+	}
+	return p
+}
+
+// agentCommand prepares a sandboxed agent run. ports are the run's own ports,
+// or nil to use the namespace's.
+func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, l launch, runID string, ports *runPorts) (*exec.Cmd, error) {
 	if err := s.cfg.checkWritable(ns, s.nsSet()); err != nil {
 		return nil, err
 	}
 	sp := s.sandboxSpec(rt, ns, len(ns.MCP.Servers) > 0)
+	if ports != nil {
+		sp.ProxyPort, sp.MCPPort = ports.proxy, ports.mcp
+	}
 	sp.Workdir = a.Workdir
 	pubDir := filepath.Join(s.cfg.PublicDir(), runID)
 	if err := os.MkdirAll(pubDir, 0o700); err != nil {
@@ -473,8 +489,7 @@ func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, 
 	).Replace
 	var argv []string
 	for i, arg := range l.argv(a) {
-		// The prompt is used as given; only the declared arguments are
-		// templates.
+		// The prompt is not a template; only the declared arguments are.
 		if l.Terminal == nil && a.Command[i] == spec.PromptPlaceholder {
 			argv = append(argv, arg)
 			continue
