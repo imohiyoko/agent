@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -275,5 +276,72 @@ func TestCredentialRouteByPath(t *testing.T) {
 	// Anything else on the proxy's own address is still refused.
 	if got := raw("/other"); !strings.Contains(got, "400") {
 		t.Errorf("/other: %q", got)
+	}
+}
+
+func TestCheckAddrPrivate(t *testing.T) {
+	p := New(&spec.Namespace{Name: "t"}, secrets.Map{}, audit.New(t.TempDir()))
+	try := func(ip string, private bool) bool {
+		return p.checkAddr(withPrivate(context.Background(), private), "tcp", net.JoinHostPort(ip, "443"), nil) == nil
+	}
+	for _, ip := range []string{"1.1.1.1", "172.15.0.1", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1", "2606:4700::1111", "64:ff9b::101:101", "2002:101:101::1"} {
+		if !try(ip, false) {
+			t.Errorf("public %s refused", ip)
+		}
+	}
+	for _, ip := range []string{"10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.100.100.200", "192.0.0.192", "198.18.0.1", "0.1.2.3", "255.255.255.255",
+		"::ffff:10.1.2.3", "fd00::1", "fec0::1", "64:ff9b::a01:203", "64:ff9b:1::1", "2002:a01:203::1", "::10.1.2.3"} {
+		if try(ip, false) {
+			t.Errorf("private %s allowed without private: true", ip)
+		}
+		if !try(ip, true) {
+			t.Errorf("private %s refused with private: true", ip)
+		}
+	}
+	// private: true never opens this machine or the cloud metadata address.
+	for _, ip := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "169.254.169.254", "fe80::1", "0.0.0.0", "::", "224.0.0.1", "64:ff9b::7f00:1", "2002:a9fe:a9fe::1"} {
+		if try(ip, true) {
+			t.Errorf("%s allowed", ip)
+		}
+	}
+}
+
+// A rule that matches by name does not open a private address by itself.
+func TestPrivateNeedsTheRuleToSaySo(t *testing.T) {
+	dir := t.TempDir()
+	log := audit.New(dir)
+	ns := &spec.Namespace{Name: "t",
+		Network: spec.Network{Allow: []spec.HostRule{{Host: "*.255.255.1", Ports: []int{80, 443}}}},
+		Credentials: []spec.Credential{{Name: "gh", Upstream: "https://10.255.255.1", Header: "X", Secret: "t/key",
+			Rules: []spec.HTTPRule{{Methods: []string{"GET"}, Paths: []string{"/**"}}}}},
+	}
+	p := New(ns, secrets.Map{"t/key": "s3cret"}, log)
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	if got := connect(t, srv.Listener.Addr().String(), "10.255.255.1:443"); !strings.Contains(got, "502") {
+		t.Errorf("CONNECT: %q", got)
+	}
+	resp, err := client(srv.URL).Get("http://10.255.255.1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 502 {
+		t.Errorf("plain http: %d", resp.StatusCode)
+	}
+	ev, err := log.Read("t", 10)
+	if err != nil || len(ev) != 2 {
+		t.Fatalf("%v %v", ev, err)
+	}
+	for _, e := range ev {
+		if e.Allowed || !strings.Contains(e.Reason, "private: true") {
+			t.Errorf("audit: %+v", e)
+		}
+	}
+	if !ns.Credentials[0].AllowPrivate() {
+		t.Error("an upstream that is an IP address needs no private: true")
+	}
+	if c := (&spec.Credential{Upstream: "https://git.example"}); c.AllowPrivate() {
+		t.Error("a named upstream may be private without private: true")
 	}
 }

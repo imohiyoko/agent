@@ -14,6 +14,10 @@ network:
       ports: [443]
     - host: "*.pythonhosted.org"
       ports: [443]
+    # 社内や VPN のアドレス(10.x、192.168.x、100.64.x など)に解決する名前には private が要る:
+    # - host: git.corp.example
+    #   ports: [443]
+    #   private: true
 
 # 認証情報の経路。agent は http://anthropic.creds.internal に送り、
 # proxy が規則を確かめて x-api-key を付け、https://api.anthropic.com に送る
@@ -44,6 +48,10 @@ credentials:
         paths: ["/repos/imohiyoko/**"]
 
 filesystem:
+  # HOME は既定で見えない。HOME に入れたコマンドの場所を書く(足りなければ nsctl doctor が言う)
+  readable:
+    - ~/.local/bin
+    - ~/.local/share/claude
   writable:
     - ~/work/research
     - ~/agents/research

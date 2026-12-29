@@ -14,6 +14,9 @@ credentials:
       - methods: [POST]
         paths: ["/v1/messages", "/v1/messages/count_tokens"]
 filesystem:
+  readable:                  # HOME は既定で見えない。claude を入れた場所を書く
+    - ~/.local/bin
+    - ~/.local/share/claude
   writable:
     - ~/work/<namespace>
     - ~/agents/<namespace>   # この namespace の agent の HOME(~/.claude などはここに作られる)

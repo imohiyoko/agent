@@ -34,6 +34,9 @@ credentials:
         paths: ["/v1beta/models/**"]
 
 filesystem:
+  # HOME は既定で見えない。HOME に入れたコマンドの場所を書く(足りなければ nsctl doctor が言う)
+  readable:
+    - ~/.local/bin
   writable:
     - ~/work/coding
     - ~/agents/coding

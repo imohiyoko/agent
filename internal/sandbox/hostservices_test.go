@@ -36,7 +36,7 @@ func TestHideHostSockets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := strings.Join(hideHostSockets([]string{"/opt/x/a.sock", real + "/own.sock", "/opt/workother/b.sock"}, []string{work, "/opt/work"}), " ")
+	s := strings.Join(hideHostSockets([]string{"/opt/x/a.sock", real + "/own.sock", "/opt/workother/b.sock"}, []string{work, "/opt/work"}, nil, nil), " ")
 	for _, want := range []string{"--ro-bind /dev/null /opt/x/a.sock", "--ro-bind /dev/null /opt/workother/b.sock"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("args lack %q: %s", want, s)
