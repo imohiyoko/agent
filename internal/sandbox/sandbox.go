@@ -114,7 +114,7 @@ func Command(s Spec) (*Cmd, error) {
 			return nil, err
 		}
 		// Before the arguments are made: a later change is noticed by Start.
-		out.sockets, out.denied = statAll(s.hostSockets), statAll(s.DenyRead)
+		out.sockets, out.denied = statAll(s.hostSockets, os.Lstat), statAll(s.DenyRead, os.Stat)
 		maps.DeleteFunc(out.denied, func(_ string, st os.FileInfo) bool { return st == nil })
 		argv, err = LinuxArgs(s)
 		out.initEnd = len(argv) - len(s.Command) - 1 // the "--" before the command

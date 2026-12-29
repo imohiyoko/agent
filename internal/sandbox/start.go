@@ -72,22 +72,26 @@ func startOnce(build func() (*Cmd, error)) (cmd *exec.Cmd, again bool, err error
 	n, err := r.Read(make([]byte, 1))
 	// A slow setup is left to the caller, which can stop the command.
 	failed := n == 0 && !errors.Is(err, os.ErrDeadlineExceeded)
-	return c.Cmd, failed && changed(c.sockets) && !changed(c.denied), nil
+	return c.Cmd, failed && changed(c.sockets, os.Lstat) && !changed(c.denied, os.Stat), nil
 }
 
+// statFunc is os.Lstat for sockets, and os.Stat for DenyRead paths: these may be
+// links, and what they lead to is what gets hidden.
+type statFunc func(string) (os.FileInfo, error)
+
 // statAll returns the files as they are now (nil: gone).
-func statAll(paths []string) map[string]os.FileInfo {
+func statAll(paths []string, stat statFunc) map[string]os.FileInfo {
 	m := map[string]os.FileInfo{}
 	for _, p := range paths {
-		m[p], _ = os.Lstat(p)
+		m[p], _ = stat(p)
 	}
 	return m
 }
 
 // changed reports whether one of the files is gone or another file now.
-func changed(before map[string]os.FileInfo) bool {
+func changed(before map[string]os.FileInfo, stat statFunc) bool {
 	for p, old := range before {
-		now, err := os.Lstat(p)
+		now, err := stat(p)
 		if old == nil || err != nil || !os.SameFile(old, now) {
 			return true
 		}
