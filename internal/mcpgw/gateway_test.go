@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,6 +316,10 @@ func TestRemoteAnswerOfAnotherType(t *testing.T) {
 	if _, out := call(); !strings.Contains(out, `"tools":[]`) {
 		t.Errorf("null result: %s", out)
 	}
+	ct, body = "text/event-stream", "data: "+body+"\n\n"
+	if _, out := call(); !strings.HasPrefix(out, "data: ") || !strings.Contains(out, `"tools":[]`) {
+		t.Errorf("null result as an event: %s", out)
+	}
 	for _, ct = range []string{"application/json", "Application/JSON; charset=utf-8", "text/plain", "TEXT/Event-Stream", ""} {
 		body = tools
 		if strings.EqualFold(ct, "text/event-stream") {
@@ -384,5 +389,57 @@ func TestSessionLimit(t *testing.T) {
 	defer g.mu.Unlock()
 	if len(g.sessions) != maxSessions || g.sessions[all[3].id] == nil || g.sessions[all[7].id] == nil || g.sessions[all[5].id] != nil {
 		t.Errorf("the wrong session was closed (%d left)", len(g.sessions))
+	}
+}
+
+// A session found for a request must not be closed to make room for another,
+// even when both happen at once.
+func TestSessionLookupDuringEviction(t *testing.T) {
+	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}, Tools: []string{"x"}}}}}
+	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) { return exec.Command("cat"), nil }, audit.New(t.TempDir()))
+	srv := ns.MCPServer("s")
+	var all []*session
+	for i := 0; i < maxSessions; i++ {
+		s, err := g.open(srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.close()
+		all = append(all, s)
+	}
+	old := time.Now().Add(-2 * evictAfter).UnixNano()
+	for _, s := range all {
+		s.last.Store(old)
+	}
+	found := make([]bool, len(all))
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, s := range all {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", "/mcp/s", nil)
+			req.Header.Set("Mcp-Session-Id", s.id)
+			<-begin
+			found[i] = g.session(req, "s") != nil
+		}()
+		go func() {
+			defer wg.Done()
+			<-begin
+			if s, err := g.open(srv); err == nil {
+				t.Cleanup(s.close)
+			} else if !errors.Is(err, errTooMany) {
+				t.Error(err)
+			}
+		}()
+	}
+	close(begin)
+	wg.Wait()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, s := range all {
+		if found[i] && g.sessions[s.id] == nil {
+			t.Errorf("session %d was closed after a request found it", i)
+		}
 	}
 }
