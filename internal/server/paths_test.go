@@ -127,9 +127,11 @@ func TestWritableSwappedForLink(t *testing.T) {
 	mkdirs(t, sub)
 	ns := e.srv.nsSet().Namespaces["a"]
 	ns.Filesystem.Writable = append(ns.Filesystem.Writable, sub)
-	if _, err := e.srv.runs.start(ns, "second", "alice", launch{}); err != nil {
+	run, err := e.srv.runs.start(ns, "second", "alice", launch{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	e.srv.runs.wait(run.ID) // stopping a run that has just begun can take 10 s
 	os.Remove(sub)
 	os.Symlink(e.nsDir, sub)
 	if _, err := e.srv.runs.start(ns, "second", "alice", launch{}); err == nil || !strings.Contains(err.Error(), "overlaps") {

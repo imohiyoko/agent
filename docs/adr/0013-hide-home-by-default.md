@@ -1,7 +1,8 @@
 # ADR 0013: HOME を既定で隠し、見せる場所を宣言する
 
-- 状態: Proposed(imohiyoko に確認中、2026-12-29)
+- 状態: Accepted
 - 日付: 2026-12-29
+- 決めた人: imohiyoko(2026-12-29、選択肢を示して確認)
 - きっかけ: 定期診断の指摘(medium)。サンドボックスの中から、ホストのファイルがほぼ全部読める。
 - 置き換えるもの: [ADR 0002](0002-lightweight-native-sandbox-and-egress-proxy.md) の 3 の「読めないもの」
 
