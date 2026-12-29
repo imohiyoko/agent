@@ -180,3 +180,36 @@ func TestPathMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestTooBroad(t *testing.T) {
+	for _, p := range []string{"/", "/home", "/home/u", "/home/u/", "/HOME/U", "/etc", "/etc/cron.d", "/usr/local/bin", "/var", "/tmp", "/private/tmp",
+		"/System/x", "/home/u/.ssh", "/home/u/.ssh/keys", "/home/u/.config", "/home/u/.config/systemd/user", "/home/u/.local", "/home/u/.local/bin",
+		"/home/u/Library", "/home/u/Library/LaunchAgents", "/home/u/.bashrc", "/home/u/work/../.ssh"} {
+		if !TooBroad(p, home) {
+			t.Errorf("%s was accepted", p)
+		}
+	}
+	for _, p := range []string{"/home/u/work", "/home/u/.claude", "/home/u/.config/gh", "/home/u/.local/share/app", "/home/u/binary", "/home/u/etc",
+		"/home/u2", "/var/lib/app", "/tmp/x", "/srv/data", "/data", "/etcetera"} {
+		if TooBroad(p, home) {
+			t.Errorf("%s was refused", p)
+		}
+	}
+	// A link is judged by where it leads, and HOME may itself be a link.
+	d := t.TempDir()
+	real := filepath.Join(d, "real")
+	for _, x := range []string{"u/.ssh", "u/work"} {
+		if err := os.MkdirAll(filepath.Join(real, x), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, to := range map[string]string{"homes": real, "keys": filepath.Join(real, "u/.ssh"), "ok": filepath.Join(real, "u/work")} {
+		if err := os.Symlink(to, filepath.Join(d, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := filepath.Join(d, "homes/u")
+	if !TooBroad(real, h) || !TooBroad(filepath.Join(d, "keys"), h) || TooBroad(filepath.Join(d, "ok"), h) {
+		t.Error("links are not followed")
+	}
+}

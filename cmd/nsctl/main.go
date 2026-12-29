@@ -121,6 +121,9 @@ func validate(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := server.CheckWritable(c, set); err != nil {
+		return err
+	}
 	for _, n := range set.Names() {
 		ns := set.Namespaces[n]
 		fmt.Printf("ok  %-20s agents=%d mcp=%d credential-routes=%d allow=%d\n",
