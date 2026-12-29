@@ -1,6 +1,8 @@
 package spec
 
 import (
+	"net"
+	"net/url"
 	"strings"
 )
 
@@ -39,6 +41,24 @@ func (n Network) AllowHost(host string, port int) bool {
 		}
 	}
 	return false
+}
+
+// AllowPrivate reports whether an allowed host:port may be at a private
+// address: a matching rule says so, or names the IP address itself.
+func (n Network) AllowPrivate(host string, port int) bool {
+	for _, r := range n.Allow {
+		if r.Match(host, port) && (r.Private || net.ParseIP(r.Host) != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowPrivate reports whether the route's upstream may be at a private
+// address.
+func (c *Credential) AllowPrivate() bool {
+	u, err := url.Parse(c.Upstream)
+	return c.Private || (err == nil && net.ParseIP(u.Hostname()) != nil)
 }
 
 // Allow reports whether the credential route permits method on path.
