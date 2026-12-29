@@ -32,7 +32,7 @@ description: このリポジトリで変更を始めるとき、commit・push・
 
 - merge してよいのは、人が許した範囲だけ(AGENTS.md の 1 章)。
 - merge の前に必ず確かめる:
-  1. CI(`linux`、`macos`、`pr-rules`)がすべて成功している(`gh pr checks <番号>`)。
+  1. CI(`linux`、`pr-rules`)が成功している(`gh pr checks <番号>`)。`macos` は PR では飛ばし、マージの後に main で動く([ADR 0014](../../../docs/adr/0014-run-macos-tests-after-merge.md))。
   2. `pr-review` の 1〜3(境界、秘密、設計との一致)に指摘が残っていない。
   3. 自分の PR を自分で approve しない。
 - `[rules]` の PR(決まり、CI、スキルの変更)は、人の許しがその変更に及ぶか確かめる。分からなければ merge せず、人に聞く。

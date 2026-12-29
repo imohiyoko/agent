@@ -18,3 +18,4 @@
 | [0011](0011-private-addresses-need-a-declaration.md) | 社内や自宅の網のアドレスには、宣言に `private: true` と書いた宛先だけ繋げる | Accepted |
 | [0012](0012-macos-callers-and-run-ports.md) | macOS では、proxy と gateway に繋いできた利用者を確かめ、口を実行ごとに分ける | Accepted |
 | [0013](0013-hide-home-by-default.md) | HOME を既定で隠し、見せる場所を宣言する | Accepted |
+| [0014](0014-run-macos-tests-after-merge.md) | macOS のテストは PR では待たず、マージの後に main で動かす | Accepted |
