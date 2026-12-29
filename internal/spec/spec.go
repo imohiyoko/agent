@@ -67,18 +67,25 @@ type Network struct {
 type HostRule struct {
 	Host  string `yaml:"host"`
 	Ports []int  `yaml:"ports"`
+	// Private lets the host resolve to a private address (10.0.0.0/8,
+	// 192.168.0.0/16, 100.64.0.0/10, fc00::/7 ...). Not needed when Host is
+	// itself an IP address. Only for network.allow.
+	Private bool `yaml:"private" json:",omitempty"`
 }
 
 // Credential is a credential route: agents send plain HTTP to
 // http://<name>.creds.internal/..., the proxy checks Rules, adds the header
 // and forwards to Upstream over TLS. The agent never sees the value.
 type Credential struct {
-	Name     string     `yaml:"name"`
-	Upstream string     `yaml:"upstream"`
-	Header   string     `yaml:"header"`
-	Format   string     `yaml:"format"`
-	Secret   string     `yaml:"secret"`
-	Rules    []HTTPRule `yaml:"rules"`
+	Name     string `yaml:"name"`
+	Upstream string `yaml:"upstream"`
+	Header   string `yaml:"header"`
+	Format   string `yaml:"format"`
+	Secret   string `yaml:"secret"`
+	// Private lets the upstream resolve to a private address (see
+	// HostRule.Private).
+	Private bool       `yaml:"private"`
+	Rules   []HTTPRule `yaml:"rules"`
 }
 
 // HTTPRule allows some methods on some paths. Paths are globs where "*"
@@ -303,6 +310,11 @@ func (ns *Namespace) Validate(home string) error {
 	}
 	checkHosts("network.allow", ns.Network.Allow)
 	checkHosts("network.deny", ns.Network.Deny)
+	for i, r := range ns.Network.Deny {
+		if r.Private {
+			bad("network.deny[%d]: private is only for network.allow", i)
+		}
+	}
 
 	secretPrefix := ns.Name + "/"
 	checkSecret := func(field, s string) {
