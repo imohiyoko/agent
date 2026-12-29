@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +22,7 @@ func TestDarwinProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		"(deny default)",
 		"(deny network*)",
 		`(allow network-outbound (remote ip "localhost:40001"))`,
 		`(allow network-outbound (remote ip "localhost:40002"))`,
@@ -30,6 +33,12 @@ func TestDarwinProfile(t *testing.T) {
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("profile lacks %s\n%s", want, p)
+		}
+	}
+	for _, bad := range []string{"(allow default)", "(allow mach*", "(allow mach-lookup)", "appleevent", "job-creation",
+		"launchservices", "SecurityServer", "securityd", "trustd", "pasteboard", "mDNSResponder", "dnssd"} {
+		if strings.Contains(p, bad) {
+			t.Errorf("profile has %s\n%s", bad, p)
 		}
 	}
 	if strings.Contains(p, `remote ip "*`) || strings.Contains(p, "(allow network-outbound)") {
@@ -125,6 +134,15 @@ func TestMain(m *testing.M) {
 			args = args[2:]
 		}
 		os.Exit(Init(fwd, args[1:]))
+	}
+	if len(os.Args) == 3 && os.Args[1] == "dial-unix" {
+		c, err := net.Dial("unix", os.Args[2])
+		if err != nil {
+			fmt.Println("dial-unix failed:", err)
+			os.Exit(1)
+		}
+		c.Close()
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
