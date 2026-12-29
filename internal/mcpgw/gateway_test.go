@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
 	"github.com/imohiyoko/agent/internal/spec"
@@ -216,4 +218,36 @@ func TestRelaySSEMultiLineAndCap(t *testing.T) {
 	if rec.Body.Len() != 0 {
 		t.Fatalf("an event over the cap must not be relayed (%d bytes out)", rec.Body.Len())
 	}
+}
+
+// A server that is a wrapper: closing the session also ends what it started.
+func TestCloseEndsTheWholeServer(t *testing.T) {
+	ns := &spec.Namespace{Name: "t"}
+	out := t.TempDir() + "/pid"
+	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) {
+		return exec.Command("sh", "-c", "sleep 60 & echo $! > "+out+"; wait"), nil
+	}, audit.New(t.TempDir()))
+	s, err := g.open(&spec.MCPServer{Name: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 0
+	for i := 0; i < 100 && pid == 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+		b, _ := os.ReadFile(out)
+		fmt.Sscan(string(b), &pid)
+	}
+	if pid == 0 {
+		t.Fatal("the server did not start")
+	}
+	g.drop(s)
+	for i := 0; i < 100; i++ {
+		st, _ := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
+		if f := strings.TrimSpace(string(st)); f == "" || strings.HasPrefix(f, "Z") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Error("the server's child is still running")
 }

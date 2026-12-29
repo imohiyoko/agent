@@ -195,8 +195,19 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 	if err != nil {
 		return fail(err)
 	}
-	cmd, err := r.s.agentCommand(rt, ns, a, l, run.ID)
+	ports, err := r.s.openRunPorts(rt, len(ns.MCP.Servers) > 0)
 	if err != nil {
+		f.Close()
+		return fail(err)
+	}
+	closePorts := func() {
+		if ports != nil {
+			ports.close()
+		}
+	}
+	cmd, err := r.s.agentCommand(rt, ns, a, l, run.ID, ports)
+	if err != nil {
+		closePorts()
 		f.Close()
 		return fail(err)
 	}
@@ -211,8 +222,11 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 		out := &capped{f: f, left: r.s.cfg.MaxLogBytes}
 		cmd.Stdout, cmd.Stderr = out, out
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// A process left behind may hold the output open: do not wait for it.
+		cmd.WaitDelay = outputGrace
 	}
 	if err := cmd.Start(); err != nil {
+		closePorts()
 		f.Close()
 		return fail(fmt.Errorf("start: %w", err))
 	}
@@ -228,6 +242,13 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 	}
 	go func() {
 		err := cmd.Wait()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // the agent itself ended well
+		}
+		closePorts()
+		if r.s.goos == "darwin" { // on Linux the sandbox ends with its first process
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		if timer != nil {
 			timer.Stop()
 		}
@@ -257,7 +278,11 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 	return run, nil
 }
 
+// outputGrace is how long a run's output is still read after the agent ended.
+const outputGrace = 5 * time.Second
+
 // end stops a running run: SIGTERM to its process group, SIGKILL after 10s.
+// On macOS also to processes that left the group, as far as they can be found.
 func (r *runs) end(x *Run, why string) {
 	r.mu.Lock()
 	if x.State != StateRunning || x.cmd == nil || x.why != "" {
@@ -267,13 +292,21 @@ func (r *runs) end(x *Run, why string) {
 	x.why = why
 	pid := x.cmd.Process.Pid
 	r.mu.Unlock()
+	var left []proc
+	if r.s.goos == "darwin" {
+		left = descendants(listProcs(), pid)
+	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-x.done:
 	case <-time.After(10 * time.Second):
+		if r.s.goos == "darwin" {
+			left = append(left, descendants(listProcs(), pid)...)
+		}
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		<-x.done
 	}
+	killProcs(left)
 }
 
 func (r *runs) get(ns, id string) *Run {

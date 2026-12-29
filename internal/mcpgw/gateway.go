@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
@@ -93,7 +94,8 @@ func (s *session) close() {
 		close(s.closed)
 		_ = s.stdin.Close()
 		if s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
+			// The whole group: a server may be a wrapper (npx) around another.
+			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
 		}
 	})
 }
@@ -343,6 +345,7 @@ func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

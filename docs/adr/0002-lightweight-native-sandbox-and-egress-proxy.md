@@ -23,7 +23,7 @@ agent に名乗らせない。サンドボックスが繋がれる入口(proxy �
 | | Linux | macOS |
 |---|---|---|
 | 外への通信を止める | `--unshare-net`(サンドボックスの中には loopback しかない) | Seatbelt で `network-outbound` を拒否し、自分の namespace の proxy の port だけ許す |
-| proxy への入口 | namespace ごとの unix socket を、そのサンドボックスにだけ bind する。中では `nsctl sandbox-init` が `127.0.0.1:3128` で受けて socket に渡す | namespace ごとに loopback の port を分ける |
+| proxy への入口 | namespace ごとの unix socket を、そのサンドボックスにだけ bind する。中では `nsctl sandbox-init` が `127.0.0.1:3128` で受けて socket に渡す | namespace ごとに loopback の port を分ける(agent は実行ごと。ADR 0012) |
 | ほかの namespace の入口 | `nsctl` の状態の置き場所を tmpfs で隠すので見えない | Seatbelt が別の port を許さない |
 | `nsctl` の API | 届かない(ネットワークが別) | Seatbelt が許さない |
 | 認証情報のファイル | 状態の置き場所ごと隠す | `file-read*` を拒否する |

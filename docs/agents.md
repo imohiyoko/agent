@@ -19,7 +19,7 @@ agent や MCP server のコマンドは、前もって入れておく。サン�
 | `{mcp_config}`(`command`・`interactive` だけ) | | Claude Code の `--mcp-config` の形の JSON ファイルの場所 |
 | `{prompt}`(`command` だけ、引数 1 つ全体) | | `nsctl run` で渡したプロンプト |
 
-- macOS では port が namespace ごとに違う。だから、URL は書き写さずに置き換えを使う。
+- macOS では port が実行のたびに変わる。だから、URL は書き写さずに置き換えを使う。
 - `{creds_url}/<name>` と `http://<name>.creds.internal` は同じ経路で、規則も同じ。
   - `.creds.internal` は、agent が `HTTP_PROXY` を使うときだけ届く。
   - `{creds_url}` は loopback に直接繋ぐので、`HTTP_PROXY` を使わない agent にも届く。
@@ -92,7 +92,7 @@ agent や MCP server のコマンドは、前もって入れておく。サン�
 例には入れていない。設定の形が V2 で変わったばかりで、確かなことが少ないため。
 
 - 1 回の実行は `opencode run "<prompt>"`、対話は `opencode`。
-- `opencode.json` で、provider の `baseURL` を `{creds_url}/openai/v1` に向ける。値はファイルに書き写すので、macOS では port に注意する。
+- `opencode.json` で、provider の `baseURL` を `{creds_url}/openai/v1` に向ける。値はファイルに書き写すので、port が毎回変わる macOS では使えない(`HTTP_PROXY` を使う `http://openai.creds.internal/v1` の形にする。未確認)。
 - MCP は `"mcp": {"servers": {"<name>": {"type": "remote", "url": "http://127.0.0.1:3129/mcp/<name>"}}}`。
 - `HTTP_PROXY` と `NO_PROXY` に従う。
 - 出典: [providers](https://opencode.ai/docs/providers.md)、[MCP](https://opencode.ai/docs/mcp-servers/)、[network](https://opencode.ai/docs/network/)
