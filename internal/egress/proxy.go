@@ -10,6 +10,8 @@
 //   - Connections to loopback, link-local, multicast and unspecified
 //     addresses are refused after DNS resolution, whatever the rules say, so
 //     an allowed name that resolves to 127.0.0.1 cannot reach nsctl itself.
+//   - Connections to private addresses (the office or home network, a VPN)
+//     are refused too, unless the rule says private: true (ADR 0011).
 package egress
 
 import (
@@ -63,7 +65,7 @@ type Proxy struct {
 func New(ns *spec.Namespace, src secrets.Source, log *audit.Log) *Proxy {
 	p := &Proxy{secrets: src, log: log}
 	p.ns.Store(ns)
-	p.dialer = &net.Dialer{Timeout: 15 * time.Second, Control: p.checkAddr}
+	p.dialer = &net.Dialer{Timeout: 15 * time.Second, ControlContext: p.checkAddr}
 	p.plain = &net.Dialer{Timeout: 15 * time.Second}
 	p.tr = &http.Transport{
 		// Only the upstream set with SetUpstream, never the environment.
@@ -87,7 +89,11 @@ func New(ns *spec.Namespace, src secrets.Source, log *audit.Log) *Proxy {
 func (p *Proxy) Name() string { return p.ns.Load().Name }
 
 // SetNamespace replaces the rules (for reloads).
-func (p *Proxy) SetNamespace(ns *spec.Namespace) { p.ns.Store(ns) }
+func (p *Proxy) SetNamespace(ns *spec.Namespace) {
+	p.ns.Store(ns)
+	// Kept connections were checked against the old rules.
+	p.tr.CloseIdleConnections()
+}
 
 // SetUpstream makes nsctl reach the internet through an HTTP proxy. fn
 // returns the proxy for a URL, or nil to connect directly (for example
@@ -148,7 +154,7 @@ func (p *Proxy) checkHost(ctx context.Context, host string) error {
 		return err
 	}
 	for _, ip := range ips {
-		if err := p.checkAddr("tcp", net.JoinHostPort(ip.IP.String(), "0"), nil); err != nil {
+		if err := p.checkAddr(ctx, "tcp", net.JoinHostPort(ip.IP.String(), "0"), nil); err != nil {
 			return err
 		}
 	}
@@ -194,7 +200,61 @@ func (p *Proxy) dialTarget(ctx context.Context, hostname string, port int) (net.
 // Transport is exposed for tests that need to trust a test TLS server.
 func (p *Proxy) Transport() *http.Transport { return p.tr }
 
-func (p *Proxy) checkAddr(network, address string, _ syscall.RawConn) error {
+// privateKey marks a context whose rule allows private addresses.
+type privateKey struct{}
+
+func withPrivate(ctx context.Context, ok bool) context.Context {
+	return context.WithValue(ctx, privateKey{}, ok)
+}
+
+// addrError is a refused address. Its text holds nothing secret.
+type addrError struct{ msg string }
+
+func (e *addrError) Error() string { return e.msg }
+
+// privateNets are ranges that are not on the public internet, besides the
+// ones checkAddr always refuses.
+var privateNets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, s := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "240.0.0.0/4",
+		"fc00::/7", "fec0::/10", "64:ff9b:1::/48",
+	} {
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}()
+
+// embedded4 returns the IPv4 address inside an IPv6 address that a gateway
+// translates (NAT64 64:ff9b::/96, 6to4 2002::/16, IPv4-compatible ::/96), or
+// nil.
+func embedded4(ip net.IP) net.IP {
+	b := ip.To16()
+	if ip.To4() != nil || b == nil {
+		return nil
+	}
+	zero := func(b []byte) bool {
+		for _, x := range b {
+			if x != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && zero(b[4:12]), zero(b[:12]):
+		return net.IPv4(b[12], b[13], b[14], b[15])
+	case b[0] == 0x20 && b[1] == 0x02:
+		return net.IPv4(b[2], b[3], b[4], b[5])
+	}
+	return nil
+}
+
+func (p *Proxy) checkAddr(ctx context.Context, _, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -208,7 +268,18 @@ func (p *Proxy) checkAddr(network, address string, _ syscall.RawConn) error {
 	}
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return fmt.Errorf("address %s is not reachable from a namespace", ip)
+		return &addrError{fmt.Sprintf("address %s is not reachable from a namespace", ip)}
+	}
+	if in4 := embedded4(ip); in4 != nil {
+		return p.checkAddr(ctx, "", net.JoinHostPort(in4.String(), "0"), nil)
+	}
+	if ok, _ := ctx.Value(privateKey{}).(bool); ok {
+		return nil
+	}
+	for _, n := range privateNets {
+		if n.Contains(ip) {
+			return &addrError{fmt.Sprintf("address %s is private; set private: true on the rule to allow it", ip)}
+		}
 	}
 	return nil
 }
@@ -266,14 +337,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusForbidden, hostname+" is not allowed in this namespace")
 		return
 	}
+	ctx := withPrivate(r.Context(), p.ns.Load().Network.AllowPrivate(hostname, port))
 	if p.upstreamFor("http", host) != nil {
-		if err := p.checkHost(r.Context(), hostname); err != nil {
+		if err := p.checkHost(ctx, hostname); err != nil {
 			p.record("egress", r.Method, host, false, err.Error())
 			deny(w, http.StatusBadGateway, "cannot connect")
 			return
 		}
 	}
-	out := r.Clone(r.Context())
+	out := r.Clone(ctx)
 	out.RequestURI = ""
 	removeHopHeaders(out.Header)
 	out.Header.Del(GatewayHeader)
@@ -300,7 +372,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusForbidden, hostname+" is not allowed in this namespace")
 		return
 	}
-	up, err := p.dialTarget(r.Context(), hostname, port)
+	up, err := p.dialTarget(withPrivate(r.Context(), p.ns.Load().Network.AllowPrivate(hostname, port)), hostname, port)
 	if err != nil {
 		p.record("egress", "CONNECT", target, false, err.Error())
 		deny(w, http.StatusBadGateway, "cannot connect")
@@ -360,14 +432,15 @@ func (p *Proxy) credential(w http.ResponseWriter, r *http.Request, name string) 
 		deny(w, http.StatusInternalServerError, "bad upstream")
 		return
 	}
+	ctx := withPrivate(r.Context(), c.AllowPrivate())
 	if p.upstreamFor("https", up.Host) != nil {
-		if err := p.checkHost(r.Context(), up.Hostname()); err != nil {
+		if err := p.checkHost(ctx, up.Hostname()); err != nil {
 			p.record("credential", r.Method, target, false, err.Error())
 			deny(w, http.StatusBadGateway, "upstream not reachable")
 			return
 		}
 	}
-	out := r.Clone(r.Context())
+	out := r.Clone(ctx)
 	out.RequestURI = ""
 	out.URL = &url.URL{
 		Scheme:   up.Scheme,
@@ -385,7 +458,11 @@ func (p *Proxy) credential(w http.ResponseWriter, r *http.Request, name string) 
 	out.Header.Set(c.Header, strings.Replace(format, "{value}", value, 1))
 	resp, err := p.tr.RoundTrip(out)
 	if err != nil {
-		p.record("credential", r.Method, target, false, "upstream error")
+		reason := "upstream error"
+		if ae := (*addrError)(nil); errors.As(err, &ae) {
+			reason = ae.msg
+		}
+		p.record("credential", r.Method, target, false, reason)
 		deny(w, http.StatusBadGateway, "upstream error")
 		return
 	}
