@@ -51,6 +51,7 @@ func TestValidateRejects(t *testing.T) {
 		"bare wildcard host":       {func(n *Namespace) { n.Network.Allow[0].Host = "*" }, "bare *"},
 		"wildcard in the middle":   {func(n *Namespace) { n.Network.Allow[0].Host = "a.*.com" }, "bare *"},
 		"no ports":                 {func(n *Namespace) { n.Network.Allow[0].Ports = nil }, "ports must be listed"},
+		"private in deny":          {func(n *Namespace) { n.Network.Deny = []HostRule{{Host: "a.com", Ports: []int{443}, Private: true}} }, "only for network.allow"},
 		"reserved creds host":      {func(n *Namespace) { n.Network.Allow[0].Host = "x.creds.internal" }, "reserved"},
 		"other namespace secret":   {func(n *Namespace) { n.Credentials[0].Secret = "other/github" }, "must belong to this namespace"},
 		"mcp other ns secret":      {func(n *Namespace) { n.MCP.Servers[0].Env["TOKEN"] = EnvVal{Secret: "other/x"} }, "must belong to this namespace"},
@@ -211,5 +212,27 @@ func TestTooBroad(t *testing.T) {
 	h := filepath.Join(d, "homes/u")
 	if !TooBroad(real, h) || !TooBroad(filepath.Join(d, "keys"), h) || TooBroad(filepath.Join(d, "ok"), h) {
 		t.Error("links are not followed")
+	}
+
+}
+
+func TestAllowPrivate(t *testing.T) {
+	n := Network{Allow: []HostRule{
+		{Host: "git.corp.example", Ports: []int{443}, Private: true},
+		{Host: "git.corp.example", Ports: []int{22}},
+		{Host: "*.example", Ports: []int{443}},
+		{Host: "10.0.0.5", Ports: []int{443}},
+	}}
+	for _, c := range []struct {
+		host string
+		port int
+		want bool
+	}{
+		{"git.corp.example", 443, true}, {"git.corp.example", 22, false}, {"other.example", 443, false},
+		{"10.0.0.5", 443, true}, {"10.0.0.5", 80, false}, {"10.0.0.6", 443, false},
+	} {
+		if got := n.AllowPrivate(c.host, c.port); got != c.want {
+			t.Errorf("%s:%d: %v", c.host, c.port, got)
+		}
 	}
 }
