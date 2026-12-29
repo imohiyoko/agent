@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -207,7 +210,8 @@ func TestRelaySSEMultiLineAndCap(t *testing.T) {
 	in := "id: 1\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"id\":1,\"result\":{}}\n\n"
 	rec := httptest.NewRecorder()
 	g.relaySSE(rec, strings.NewReader(in), srv, false)
-	want := "id: 1\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"id\":1,\"result\":{}}\n\n"
+	// The message is written again on one line.
+	want := "id: 1\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n"
 	if rec.Body.String() != want {
 		t.Fatalf("got %q, want %q", rec.Body.String(), want)
 	}
@@ -250,4 +254,225 @@ func TestCloseEndsTheWholeServer(t *testing.T) {
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Error("the server's child is still running")
+}
+
+func TestFilterMessageFailsClosed(t *testing.T) {
+	g := New(&spec.Namespace{Name: "t"}, nil, audit.New(t.TempDir()))
+	srv := &spec.MCPServer{Name: "r", Tools: []string{"read_file"}}
+	tools := `{"tools":[{"name":"read_file"},{"name":"delete_file"}]}`
+	for _, in := range []string{
+		`[{"jsonrpc":"2.0","id":1,"result":` + tools + `}]`,
+		`[{"jsonrpc":"2.0","id":9,"method":"sampling/createMessage"}]`,
+		`{"jsonrpc":"2.0","id":1,"result":` + tools + `}{}`,
+		`"text"`, `null`, `delete_file`,
+		`{"jsonrpc":"2.0","id":9,"method":"sampling/createMessage"}`,
+	} {
+		if out := g.filterMessage([]byte(in), srv, true); out != nil {
+			t.Errorf("%s passed as %s", in, out)
+		}
+	}
+	for _, in := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":` + tools + `}`,
+		`{"jsonrpc":"2.0","id":1,"result":` + tools + `,"Result":{}}`,
+		`{"jsonrpc":"2.0","id":1,"Result":{},"result":` + tools + `}`,
+		`{"jsonrpc":"2.0","method":"notifications/x","result":` + tools + `}`,
+	} {
+		out := string(g.filterMessage([]byte(in), srv, true))
+		if !strings.Contains(out, "read_file") || strings.Contains(out, "delete_file") || strings.Contains(out, "Result") {
+			t.Errorf("%s became %s", in, out)
+		}
+	}
+	for _, in := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":null}`,
+		`{"jsonrpc":"2.0","method":"notifications/x","result":null}`,
+	} {
+		if out := string(g.filterMessage([]byte(in), srv, true)); !strings.Contains(out, `"tools":[]`) {
+			t.Errorf("%s became %s", in, out)
+		}
+	}
+	// An answer to another request passes, with keys that differ only in case.
+	in := `{"jsonrpc":"2.0","id":1,"result":{"a":1,"A":2}}`
+	if out := string(g.filterMessage([]byte(in), srv, false)); out != in {
+		t.Errorf("got %s", out)
+	}
+	if out := string(g.filterMessage([]byte(`{"jsonrpc":"2.0","id":null,"error":{"code":1}}`), srv, false)); !strings.Contains(out, `"id":null`) {
+		t.Errorf("got %s", out)
+	}
+}
+
+func TestRelaySSEHiddenData(t *testing.T) {
+	g := New(&spec.Namespace{Name: "t"}, nil, audit.New(t.TempDir()))
+	srv := &spec.MCPServer{Name: "r", Tools: []string{"read_file"}}
+	msg := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read_file"},{"name":"delete_file"}]}}`
+	for _, in := range []string{
+		"\ufeffdata: " + msg + "\n\n",
+		": x\rdata: " + msg + "\r\r",
+		"id: 1\rdata: " + msg + "\n\n",
+		"data: " + msg + "\r\n\r\n",
+		"data: [" + msg + "]\n\ndata: " + msg + "\n\n",
+	} {
+		rec := httptest.NewRecorder()
+		g.relaySSE(rec, strings.NewReader(in), srv, true)
+		if out := rec.Body.String(); strings.Contains(out, "delete_file") || strings.Count(out, "read_file") != 1 {
+			t.Errorf("%q became %q", in, out)
+		}
+	}
+	// An event with an id and no message yet, and a keep-alive comment.
+	in := "id: 7\ndata:\n\n: ping\n\n"
+	rec := httptest.NewRecorder()
+	g.relaySSE(rec, strings.NewReader(in), srv, true)
+	if rec.Body.String() != in {
+		t.Errorf("got %q, want %q", rec.Body.String(), in)
+	}
+}
+
+func TestRemoteAnswerOfAnotherType(t *testing.T) {
+	tools := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read_file"},{"name":"delete_file"}]}}`
+	var ct, body string
+	code := 200
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(code)
+		io.WriteString(w, body)
+	}))
+	defer up.Close()
+	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "r", Credential: "c", Path: "/mcp", Tools: []string{"read_file"}}}}}
+	g := New(ns, nil, audit.New(t.TempDir()))
+	pu, _ := url.Parse(up.URL)
+	g.SetRemote(&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}, "k")
+	call := func() (int, string) {
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, httptest.NewRequest("POST", "/mcp/r", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+		return rec.Code, rec.Body.String()
+	}
+	ct, body = "text/plain", `{"jsonrpc":"2.0","id":1,"result":null}`
+	if _, out := call(); !strings.Contains(out, `"tools":[]`) {
+		t.Errorf("null result: %s", out)
+	}
+	ct, body = "text/event-stream", "data: "+body+"\n\n"
+	if _, out := call(); !strings.HasPrefix(out, "data: ") || !strings.Contains(out, `"tools":[]`) {
+		t.Errorf("null result as an event: %s", out)
+	}
+	for _, ct = range []string{"application/json", "Application/JSON; charset=utf-8", "text/plain", "TEXT/Event-Stream", ""} {
+		body = tools
+		if strings.EqualFold(ct, "text/event-stream") {
+			body = "data: " + tools + "\n\n"
+		}
+		if _, out := call(); !strings.Contains(out, "read_file") || strings.Contains(out, "delete_file") {
+			t.Errorf("%q: %s", ct, out)
+		}
+	}
+	ct, body = "application/json", "["+tools+"]"
+	if _, out := call(); !strings.Contains(out, "dropped") || strings.Contains(out, "delete_file") {
+		t.Errorf("batch: %s", out)
+	}
+	code, body = 202, ""
+	if c, out := call(); c != 202 || out != "" {
+		t.Errorf("empty 202: %d %q", c, out)
+	}
+	code, body = 401, `{"error":"no"}`
+	if c, out := call(); c != 401 || out != body {
+		t.Errorf("error page: %d %q", c, out)
+	}
+}
+
+func TestSessionLimit(t *testing.T) {
+	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}, Tools: []string{"x"}}}}}
+	started := 0
+	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) { started++; return exec.Command("cat"), nil }, audit.New(t.TempDir()))
+	srv := ns.MCPServer("s")
+	var all []*session
+	for i := 0; i < maxSessions; i++ {
+		s, err := g.open(srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.close()
+		all = append(all, s)
+	}
+	if _, err := g.open(srv); !errors.Is(err, errTooMany) || started != maxSessions {
+		t.Fatalf("over the limit: %v, %d started", err, started)
+	}
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, httptest.NewRequest("POST", "/mcp/s", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`)))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("status %d", rec.Code)
+	}
+	// The session unused for longest makes room, but not one with a request
+	// in progress.
+	old := time.Now().Add(-2 * evictAfter).UnixNano()
+	all[3].last.Store(old - 1)
+	all[3].mu.Lock()
+	all[3].wait["1"] = make(chan message, 1)
+	all[3].mu.Unlock()
+	all[5].last.Store(old)
+	// Looking a session up for a request counts as use at once.
+	all[7].last.Store(old - 1)
+	req := httptest.NewRequest("POST", "/mcp/s", nil)
+	req.Header.Set("Mcp-Session-Id", all[7].id)
+	if g.session(req, "s") != all[7] {
+		t.Fatal("session not found")
+	}
+	s, err := g.open(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.sessions) != maxSessions || g.sessions[all[3].id] == nil || g.sessions[all[7].id] == nil || g.sessions[all[5].id] != nil {
+		t.Errorf("the wrong session was closed (%d left)", len(g.sessions))
+	}
+}
+
+// A session found for a request must not be closed to make room for another,
+// even when both happen at once.
+func TestSessionLookupDuringEviction(t *testing.T) {
+	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}, Tools: []string{"x"}}}}}
+	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) { return exec.Command("cat"), nil }, audit.New(t.TempDir()))
+	srv := ns.MCPServer("s")
+	var all []*session
+	for i := 0; i < maxSessions; i++ {
+		s, err := g.open(srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.close()
+		all = append(all, s)
+	}
+	old := time.Now().Add(-2 * evictAfter).UnixNano()
+	for _, s := range all {
+		s.last.Store(old)
+	}
+	found := make([]bool, len(all))
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, s := range all {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", "/mcp/s", nil)
+			req.Header.Set("Mcp-Session-Id", s.id)
+			<-begin
+			found[i] = g.session(req, "s") != nil
+		}()
+		go func() {
+			defer wg.Done()
+			<-begin
+			if s, err := g.open(srv); err == nil {
+				t.Cleanup(s.close)
+			} else if !errors.Is(err, errTooMany) {
+				t.Error(err)
+			}
+		}()
+	}
+	close(begin)
+	wg.Wait()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, s := range all {
+		if found[i] && g.sessions[s.id] == nil {
+			t.Errorf("session %d was closed after a request found it", i)
+		}
+	}
 }

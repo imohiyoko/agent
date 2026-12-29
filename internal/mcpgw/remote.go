@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -100,50 +101,62 @@ func (g *Gateway) serveRemote(w http.ResponseWriter, r *http.Request, srv *spec.
 		}
 	}
 	isList := m.Method == "tools/list"
-	ct := resp.Header.Get("Content-Type")
+	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	switch {
-	case strings.HasPrefix(ct, "text/event-stream"):
+	case ct == "text/event-stream":
 		w.WriteHeader(resp.StatusCode)
 		g.relaySSE(w, resp.Body, srv, isList)
-	case strings.HasPrefix(ct, "application/json") && resp.StatusCode < 300:
+	case resp.StatusCode >= 300:
+		// An error page, not a message: clients do not read results from it.
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, 16<<20))
+	default:
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		if err != nil {
 			http.Error(w, "upstream error", http.StatusBadGateway)
 			return
 		}
-		b = g.filterMessage(b, srv, isList)
-		w.Header().Del("Content-Length")
+		if len(bytes.TrimSpace(b)) == 0 { // for example 202 Accepted
+			w.WriteHeader(resp.StatusCode)
+			return
+		}
+		// Whatever type the server claims, only a checked message passes.
+		if b = g.filterMessage(b, srv, isList); b == nil {
+			writeJSON(w, rpcError(m.ID, -32603, "nsctl: the server's answer was dropped (not a single JSON-RPC answer)"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(b)
-	default:
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, 16<<20))
 	}
 }
 
 // filterMessage applies the gateway's rules to one message from the server:
 // tools/list results are filtered, server-to-client requests are dropped.
-// It returns nil when the message must not reach the agent.
+// It returns nil when the message must not reach the agent, which includes
+// anything that is not one JSON-RPC object (batches too: the gateway never
+// sends one). What passes is written again from what was checked, so the
+// agent's parser cannot read it differently.
 func (g *Gateway) filterMessage(b []byte, srv *spec.MCPServer, isList bool) []byte {
 	var m message
-	if json.Unmarshal(b, &m) != nil {
-		return b
+	if err := decodeExact(b, &m); err != nil {
+		g.record(srv.Name, "", "", false, "message from server is not a JSON-RPC object")
+		return nil
 	}
 	if m.isRequest() {
 		g.record(srv.Name, m.Method, "", false, "server requests are not relayed")
 		return nil
 	}
-	// While answering tools/list, every result is filtered, whatever its id:
-	// a result that slips past the id check must not carry other tools.
-	if isList && m.Method == "" && len(m.Result) > 0 {
+	// While answering tools/list, every result is filtered, whatever its id
+	// and also next to a method: no other tools may slip past.
+	if isList && len(m.Result) > 0 {
 		m.Result = filterTools(m.Result, srv.Tools)
-		out, err := json.Marshal(m)
-		if err != nil {
-			return nil
-		}
-		return out
 	}
-	return b
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // maxEvent caps one server-sent event (all its lines together).
@@ -160,8 +173,8 @@ func (g *Gateway) relaySSE(w http.ResponseWriter, body io.Reader, srv *spec.MCPS
 	size := 0
 	flush := func() {
 		size = 0
-		if len(data) > 0 {
-			out := g.filterMessage([]byte(strings.Join(data, "\n")), srv, isList)
+		if msg := strings.Join(data, "\n"); strings.TrimSpace(msg) != "" {
+			out := g.filterMessage([]byte(msg), srv, isList)
 			if out == nil {
 				event, data = nil, nil
 				return
@@ -169,13 +182,13 @@ func (g *Gateway) relaySSE(w http.ResponseWriter, body io.Reader, srv *spec.MCPS
 			for _, l := range event {
 				_, _ = io.WriteString(w, l+"\n")
 			}
-			for _, l := range strings.Split(string(out), "\n") {
-				_, _ = io.WriteString(w, "data: "+l+"\n")
-			}
-			_, _ = io.WriteString(w, "\n")
-		} else if len(event) > 0 {
+			_, _ = io.WriteString(w, "data: "+string(out)+"\n\n")
+		} else if len(event)+len(data) > 0 {
 			for _, l := range event {
 				_, _ = io.WriteString(w, l+"\n")
+			}
+			if len(data) > 0 { // an event with an id and no message yet
+				_, _ = io.WriteString(w, "data:\n")
 			}
 			_, _ = io.WriteString(w, "\n")
 		}
@@ -184,19 +197,27 @@ func (g *Gateway) relaySSE(w http.ResponseWriter, body io.Reader, srv *spec.MCPS
 		}
 		event, data = nil, nil
 	}
+	first := true
 	for sc.Scan() {
-		line := sc.Text()
-		if size += len(line) + 1; size > maxEvent {
+		raw := sc.Text()
+		if first { // a client drops a leading byte order mark
+			raw, first = strings.TrimPrefix(raw, "\ufeff"), false
+		}
+		if size += len(raw) + 1; size > maxEvent {
 			g.record(srv.Name, "", "", false, "event from server too large")
 			return
 		}
-		switch {
-		case line == "":
-			flush()
-		case strings.HasPrefix(line, "data:"):
-			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		default:
-			event = append(event, line) // id:, event:, retry:, comments
+		// A lone CR ends a line too, so it could hide a data: line.
+		for _, line := range strings.Split(raw, "\r") {
+			name, value, _ := strings.Cut(line, ":")
+			switch {
+			case line == "":
+				flush()
+			case name == "data":
+				data = append(data, strings.TrimPrefix(value, " "))
+			case name == "id", name == "event", name == "retry", name == "":
+				event = append(event, line) // "": a comment, used as keep-alive
+			}
 		}
 	}
 	flush()

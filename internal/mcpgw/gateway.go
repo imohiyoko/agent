@@ -46,7 +46,18 @@ type Gateway struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	opening  int // sessions being started, counted against maxSessions
 }
+
+// maxSessions caps the stdio server processes of one namespace. When it is
+// reached, the session unused for longest is closed, if it has been unused
+// for evictAfter; otherwise the new one is refused.
+const (
+	maxSessions = 64
+	evictAfter  = time.Minute
+)
+
+var errTooMany = errors.New("too many MCP sessions in this namespace")
 
 // New returns a gateway for ns.
 func New(ns *spec.Namespace, start Starter, log *audit.Log) *Gateway {
@@ -87,6 +98,13 @@ type session struct {
 	last   atomic.Int64
 	closed chan struct{}
 	once   sync.Once
+}
+
+// busy reports whether a request is waiting for the server's answer.
+func (s *session) busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.wait) > 0
 }
 
 func (s *session) close() {
@@ -155,6 +173,9 @@ func (g *Gateway) session(r *http.Request, server string) *session {
 	if s == nil || s.server != server {
 		return nil
 	}
+	// Under g.mu, so reserve does not take it for unused before the request
+	// is registered.
+	s.last.Store(time.Now().UnixNano())
 	return s
 }
 
@@ -224,6 +245,11 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, srv *spec.MCPServ
 	var s *session
 	if m.Method == "initialize" && r.Header.Get("Mcp-Session-Id") == "" {
 		s, err = g.open(srv)
+		if errors.Is(err, errTooMany) {
+			g.record(srv.Name, "initialize", "", false, err.Error())
+			http.Error(w, "nsctl: "+err.Error(), http.StatusTooManyRequests)
+			return
+		}
 		if err != nil {
 			g.record(srv.Name, "initialize", "", false, "cannot start server")
 			http.Error(w, "nsctl: cannot start MCP server "+srv.Name, http.StatusBadGateway)
@@ -310,7 +336,7 @@ func toolName(m *message) string {
 // filterTools removes tools that are not allowed from a tools/list result.
 func filterTools(result json.RawMessage, allowed []string) json.RawMessage {
 	var r map[string]json.RawMessage
-	if json.Unmarshal(result, &r) != nil {
+	if json.Unmarshal(result, &r) != nil || r == nil { // nil: "null"
 		return json.RawMessage(`{"tools":[]}`)
 	}
 	var tools []map[string]json.RawMessage
@@ -332,7 +358,51 @@ func filterTools(result json.RawMessage, allowed []string) json.RawMessage {
 	return out
 }
 
+// reserve takes a slot for a new session, closing an unused one if needed.
+// The caller gives the slot back by lowering g.opening.
+func (g *Gateway) reserve() error {
+	g.mu.Lock()
+	var old *session
+	if len(g.sessions)+g.opening >= maxSessions {
+		for _, s := range g.sessions {
+			if !s.busy() && (old == nil || s.last.Load() < old.last.Load()) {
+				old = s
+			}
+		}
+		if old == nil || old.last.Load() > time.Now().Add(-evictAfter).UnixNano() {
+			g.mu.Unlock()
+			return errTooMany
+		}
+		delete(g.sessions, old.id)
+	}
+	g.opening++
+	g.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	return nil
+}
+
 func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
+	if err := g.reserve(); err != nil {
+		return nil, err
+	}
+	s, err := g.launch(srv)
+	g.mu.Lock()
+	g.opening--
+	if err == nil {
+		g.sessions[s.id] = s
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	// After s is in the map, so a server that exits at once is removed.
+	go func() { _ = s.cmd.Wait(); g.drop(s) }()
+	return s, nil
+}
+
+func (g *Gateway) launch(srv *spec.MCPServer) (*session, error) {
 	cmd, err := g.start(srv)
 	if err != nil {
 		return nil, err
@@ -357,10 +427,6 @@ func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
 	}
 	s.last.Store(time.Now().UnixNano())
 	go g.read(s, stdout)
-	go func() { _ = cmd.Wait(); g.drop(s) }()
-	g.mu.Lock()
-	g.sessions[s.id] = s
-	g.mu.Unlock()
 	return s, nil
 }
 

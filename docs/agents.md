@@ -17,7 +17,7 @@ agent や MCP server のコマンドは、前もって入れておく。サン�
 | `{creds_url}` | `NSCTL_CREDS_URL` | `http://127.0.0.1:3128/creds`。経路 `<name>` は `{creds_url}/<name>` |
 | `{mcp_url}` | `NSCTL_MCP_URL`(MCP があるとき) | `http://127.0.0.1:3129/mcp`。server `<name>` は `{mcp_url}/<name>`(Streamable HTTP) |
 | `{mcp_config}`(`command`・`interactive` だけ) | | Claude Code の `--mcp-config` の形の JSON ファイルの場所 |
-| `{prompt}`(`command` だけ、引数 1 つ全体) | | `nsctl run` で渡したプロンプト |
+| `{prompt}`(`command` だけ、引数 1 つ全体) | | `nsctl run` で渡したプロンプト。`-` で始まるときは、agent のオプションと読まれないように前に空白を 1 つ足す |
 
 - macOS では port が実行のたびに変わる。だから、URL は書き写さずに置き換えを使う。
 - `{creds_url}/<name>` と `http://<name>.creds.internal` は同じ経路で、規則も同じ。
