@@ -153,11 +153,11 @@ func TestDarwinHostServices(t *testing.T) {
 		cmd := exec.Command("sh", "-c", script)
 		cmd.Env, cmd.Dir = env, work
 		if sandboxed {
-			var err error
-			cmd, err = Command(Spec{Command: []string{"sh", "-c", script}, Env: env, Writable: []string{work}, Workdir: work, ProxyPort: 1})
+			c, err := Command(Spec{Command: []string{"sh", "-c", script}, Env: env, Writable: []string{work}, Workdir: work, ProxyPort: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
+			cmd = c.Cmd
 		}
 		timer := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
 		defer timer.Stop()

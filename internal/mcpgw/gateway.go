@@ -25,12 +25,13 @@ import (
 	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
+	"github.com/imohiyoko/agent/internal/sandbox"
 	"github.com/imohiyoko/agent/internal/spec"
 )
 
 // Starter returns a ready-to-start command for the server (already wrapped in
 // the namespace's sandbox, with its secrets in the environment).
-type Starter func(s *spec.MCPServer) (*exec.Cmd, error)
+type Starter func(s *spec.MCPServer) (*sandbox.Cmd, error)
 
 // Gateway serves one namespace.
 type Gateway struct {
@@ -47,6 +48,7 @@ type Gateway struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	opening  int // sessions being started, counted against maxSessions
+	ended    bool
 }
 
 // maxSessions caps the stdio server processes of one namespace. When it is
@@ -390,7 +392,8 @@ func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
 	s, err := g.launch(srv)
 	g.mu.Lock()
 	g.opening--
-	if err == nil {
+	ended := g.ended
+	if err == nil && !ended {
 		g.sessions[s.id] = s
 	}
 	g.mu.Unlock()
@@ -399,24 +402,31 @@ func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
 	}
 	// After s is in the map, so a server that exits at once is removed.
 	go func() { _ = s.cmd.Wait(); g.drop(s) }()
+	if ended { // Reap closed the others while this one started
+		s.close()
+		return nil, errors.New("the namespace has been stopped")
+	}
 	return s, nil
 }
 
 func (g *Gateway) launch(srv *spec.MCPServer) (*session, error) {
-	cmd, err := g.start(srv)
+	var stdin io.WriteCloser
+	var stdout io.ReadCloser
+	cmd, err := sandbox.Start(func() (*sandbox.Cmd, error) {
+		cmd, err := g.start(srv)
+		if err != nil {
+			return nil, err
+		}
+		if stdin, err = cmd.StdinPipe(); err != nil {
+			return nil, err
+		}
+		if stdout, err = cmd.StdoutPipe(); err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		return cmd, nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	idb := make([]byte, 16)
@@ -465,6 +475,7 @@ func (g *Gateway) Reap(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			g.mu.Lock()
+			g.ended = true
 			for _, s := range g.sessions {
 				s.close()
 			}

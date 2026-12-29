@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,13 +31,7 @@ import (
 // The test binary doubles as nsctl (sandbox-init) and as a fake MCP server.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-init" {
-		args := os.Args[2:]
-		var fwd []string
-		for len(args) > 0 && args[0] != "--" {
-			fwd = append(fwd, args[1])
-			args = args[2:]
-		}
-		os.Exit(sandbox.Init(fwd, args[1:]))
+		os.Exit(sandbox.InitMain(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "fake-mcp" {
 		sc := bufio.NewScanner(os.Stdin)
@@ -245,6 +240,59 @@ func TestRunTimeoutLogCapAndPersistence(t *testing.T) {
 	}
 	if got := s2.runs.get("a", loud.ID); got == nil || got.State != StateExited {
 		t.Errorf("after restart: %+v", got)
+	}
+}
+
+// A run can be listed, and stopped, before its process is there.
+func TestStopWhileStarting(t *testing.T) {
+	needSandbox(t)
+	up := httptest.NewTLSServer(http.NotFoundHandler())
+	defer up.Close()
+	e := start(t, up)
+	ns := e.srv.nsSet().Namespaces["a"]
+	// Before the first try, and while bwrap sets the sandbox up.
+	before, during := 0, 0
+	for i := 0; i < 200 && (before == 0 || during == 0); i++ {
+		begin := time.Now()
+		type result struct {
+			run *Run
+			err error
+		}
+		res := make(chan result, 1)
+		go func() {
+			run, err := e.srv.runs.start(ns, "sleepy", "alice", launch{})
+			res <- result{run, err}
+		}()
+		var xs []*Run
+		for len(xs) == 0 && time.Since(begin) < 5*time.Second {
+			xs = e.srv.runs.running(func(*Run) bool { return true })
+		}
+		if len(xs) != 1 {
+			t.Fatalf("%d runs", len(xs))
+		}
+		time.Sleep(time.Duration(i%20) * time.Millisecond)
+		e.srv.runs.mu.Lock()
+		starting := xs[0].cmd == nil
+		e.srv.runs.mu.Unlock()
+		begin = time.Now()
+		e.srv.runs.end(xs[0], "stop")
+		got := <-res
+		if d := time.Since(begin); d > 20*time.Second { // the agent sleeps for 30
+			t.Fatalf("the stop took %v (while starting: %v)", d, starting)
+		}
+		if got.err != nil {
+			if !errors.Is(got.err, errStopped) {
+				t.Fatal(got.err)
+			}
+			before++
+		} else if x := e.srv.runs.get("a", got.run.ID); x.State != StateStopped {
+			t.Fatalf("state %q after stop (while starting: %v)", x.State, starting)
+		} else if starting {
+			during++
+		}
+	}
+	if before == 0 || during == 0 {
+		t.Errorf("not tested: %d stops before the first try, %d during the setup", before, during)
 	}
 }
 

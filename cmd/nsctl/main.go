@@ -81,7 +81,7 @@ func main() {
 	case "shell":
 		err = shell(args)
 	case "sandbox-init":
-		os.Exit(sandboxInit(args))
+		os.Exit(sandbox.InitMain(args))
 	case "whoami", "namespaces", "run", "runs", "status", "logs", "stop", "audit":
 		err = client(cmd, args)
 	case "help", "-h", "--help":
@@ -242,24 +242,6 @@ func token(args []string) error {
 		return fmt.Errorf("token create|list|revoke")
 	}
 	return nil
-}
-
-func sandboxInit(args []string) int {
-	var fwd []string
-	for len(args) > 0 {
-		switch {
-		case args[0] == "--":
-			return sandbox.Init(fwd, args[1:])
-		case args[0] == "--forward" && len(args) > 1:
-			fwd = append(fwd, args[1])
-			args = args[2:]
-		default:
-			fmt.Fprintf(os.Stderr, "nsctl sandbox-init: unexpected %q\n", args[0])
-			return 2
-		}
-	}
-	fmt.Fprintln(os.Stderr, "nsctl sandbox-init: missing -- command")
-	return 2
 }
 
 func client(cmd string, args []string) error {
