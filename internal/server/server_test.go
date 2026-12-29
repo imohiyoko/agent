@@ -568,6 +568,20 @@ func TestRemoteMCP(t *testing.T) {
 	}
 }
 
+func TestPromptIsNotAnOption(t *testing.T) {
+	a := &spec.Agent{Command: []string{"claude", "-p", spec.PromptPlaceholder}}
+	for in, want := range map[string]string{
+		"--dangerously-skip-permissions": " --dangerously-skip-permissions",
+		"- a list\n- of things":          " - a list\n- of things",
+		"fix a-b {creds_url}":            "fix a-b {creds_url}",
+		"":                               "",
+	} {
+		if got := (launch{Prompt: in}).argv(a); got[1] != "-p" || got[2] != want {
+			t.Errorf("prompt %q became %q", in, got)
+		}
+	}
+}
+
 func mcpgwHeader() string { return mcpgw.GatewayHeader }
 
 func TestClaudeAuthProblems(t *testing.T) {
