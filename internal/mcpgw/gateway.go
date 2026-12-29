@@ -171,6 +171,9 @@ func (g *Gateway) session(r *http.Request, server string) *session {
 	if s == nil || s.server != server {
 		return nil
 	}
+	// Under g.mu, so reserve does not take it for unused before the request
+	// is registered.
+	s.last.Store(time.Now().UnixNano())
 	return s
 }
 
@@ -331,7 +334,7 @@ func toolName(m *message) string {
 // filterTools removes tools that are not allowed from a tools/list result.
 func filterTools(result json.RawMessage, allowed []string) json.RawMessage {
 	var r map[string]json.RawMessage
-	if json.Unmarshal(result, &r) != nil {
+	if json.Unmarshal(result, &r) != nil || r == nil { // nil: "null"
 		return json.RawMessage(`{"tools":[]}`)
 	}
 	var tools []map[string]json.RawMessage

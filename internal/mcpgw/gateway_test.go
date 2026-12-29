@@ -248,6 +248,14 @@ func TestFilterMessageFailsClosed(t *testing.T) {
 			t.Errorf("%s became %s", in, out)
 		}
 	}
+	for _, in := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":null}`,
+		`{"jsonrpc":"2.0","method":"notifications/x","result":null}`,
+	} {
+		if out := string(g.filterMessage([]byte(in), srv, true)); !strings.Contains(out, `"tools":[]`) {
+			t.Errorf("%s became %s", in, out)
+		}
+	}
 	// An answer to another request passes, with keys that differ only in case.
 	in := `{"jsonrpc":"2.0","id":1,"result":{"a":1,"A":2}}`
 	if out := string(g.filterMessage([]byte(in), srv, false)); out != in {
@@ -303,6 +311,10 @@ func TestRemoteAnswerOfAnotherType(t *testing.T) {
 		g.ServeHTTP(rec, httptest.NewRequest("POST", "/mcp/r", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
 		return rec.Code, rec.Body.String()
 	}
+	ct, body = "text/plain", `{"jsonrpc":"2.0","id":1,"result":null}`
+	if _, out := call(); !strings.Contains(out, `"tools":[]`) {
+		t.Errorf("null result: %s", out)
+	}
 	for _, ct = range []string{"application/json", "Application/JSON; charset=utf-8", "text/plain", "TEXT/Event-Stream", ""} {
 		body = tools
 		if strings.EqualFold(ct, "text/event-stream") {
@@ -356,6 +368,13 @@ func TestSessionLimit(t *testing.T) {
 	all[3].wait["1"] = make(chan message, 1)
 	all[3].mu.Unlock()
 	all[5].last.Store(old)
+	// Looking a session up for a request counts as use at once.
+	all[7].last.Store(old - 1)
+	req := httptest.NewRequest("POST", "/mcp/s", nil)
+	req.Header.Set("Mcp-Session-Id", all[7].id)
+	if g.session(req, "s") != all[7] {
+		t.Fatal("session not found")
+	}
 	s, err := g.open(srv)
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +382,7 @@ func TestSessionLimit(t *testing.T) {
 	defer s.close()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.sessions) != maxSessions || g.sessions[all[3].id] == nil || g.sessions[all[5].id] != nil {
+	if len(g.sessions) != maxSessions || g.sessions[all[3].id] == nil || g.sessions[all[7].id] == nil || g.sessions[all[5].id] != nil {
 		t.Errorf("the wrong session was closed (%d left)", len(g.sessions))
 	}
 }
