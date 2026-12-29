@@ -95,8 +95,12 @@ type HTTPRule struct {
 	Paths   []string `yaml:"paths"`
 }
 
-// Filesystem limits writes and hides paths from the sandbox.
+// Filesystem limits writes and hides paths from the sandbox. The nsctl user's
+// home directory is hidden, except for Writable and Readable (ADR 0013).
 type Filesystem struct {
+	// Readable paths under HOME are visible, read-only: where the agents'
+	// programs and their settings are. "~" shows all of HOME.
+	Readable []string `yaml:"readable"`
 	Writable []string `yaml:"writable"`
 	DenyRead []string `yaml:"deny_read"`
 }
@@ -372,6 +376,12 @@ func (ns *Namespace) Validate(home string) error {
 		}
 		if TooBroad(ns.Filesystem.Writable[i], home) {
 			bad("filesystem.writable[%d]: %q is too broad, or holds files that run outside the sandbox; give a directory of its own", i, p)
+		}
+	}
+	for i, p := range ns.Filesystem.Readable {
+		ns.Filesystem.Readable[i] = expand(p, home)
+		if !filepath.IsAbs(ns.Filesystem.Readable[i]) {
+			bad("filesystem.readable[%d]: %q must be an absolute path or start with ~/", i, p)
 		}
 	}
 	for i, p := range ns.Filesystem.DenyRead {

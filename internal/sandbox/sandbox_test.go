@@ -191,3 +191,77 @@ func TestDarwinSandbox(t *testing.T) {
 		t.Errorf("write to the workdir failed: %q", b)
 	}
 }
+
+// TestHomeIsHidden runs in the real sandbox of this system.
+func TestHomeIsHidden(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil && runtime.GOOS == "linux" {
+		t.Skip("bwrap not installed")
+	}
+	home := homeDir(t) // stands in for HOME
+	put := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, p), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(".ssh/id", "LEAK-ssh")
+	put("top", "LEAK-top")
+	put("tools/share/hello", "#!/bin/sh\necho ran\n")
+	put("tools/share/key", "LEAK-denied")
+	put("work/a/file", "mine")
+	put("work/b/file", "LEAK-other")
+	if err := os.MkdirAll(filepath.Join(home, "tools/bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../share/hello", filepath.Join(home, "tools/bin/hello")); err != nil {
+		t.Fatal(err)
+	}
+	h := func(p string) string { return filepath.Join(home, p) }
+	self, _ := os.Executable()
+	cmd, err := Command(Spec{
+		Command: []string{"sh", "-c", strings.Join([]string{
+			"cat .ssh/id ~/.ssh/id ../../.ssh/id ../../top ../b/file ../../tools/share/key 2>/dev/null",
+			"ls ../.. 2>/dev/null | grep top && echo LEAK-list",
+			"cat file; pwd; hello; echo new > out",
+			"echo x 2>/dev/null > ../../tools/share/new && echo LEAK-write",
+			"echo done",
+		}, "\n")},
+		Env:  []string{"PATH=" + h("tools/bin") + ":" + os.Getenv("PATH"), "HOME=" + home},
+		Home: home, Readable: []string{h("tools/bin"), h("tools/share"), h("not-there")},
+		Writable: []string{h("work/a")}, DenyRead: []string{h("tools/share/key")}, Workdir: h("work/a"), Self: self,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := cmd.CombinedOutput()
+	out := string(b)
+	if strings.Contains(out, "No permissions to create new namespace") {
+		t.Skip("user namespaces not available: " + out)
+	}
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, want := range []string{"mine", "work/a", "ran", "done"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "LEAK") {
+		t.Errorf("HOME is visible:\n%s", out)
+	}
+	if b, _ := os.ReadFile(h("work/a/out")); string(b) != "new\n" {
+		t.Errorf("write to the workdir: %q", b)
+	}
+}
+
+func TestHomeAtRootIsRefused(t *testing.T) {
+	if _, err := LinuxArgs(Spec{Command: []string{"x"}, Self: "/bin/nsctl", Home: "/"}); err == nil {
+		t.Error("HOME=/ accepted")
+	}
+	if _, err := DarwinProfile(Spec{Home: "/"}); err == nil {
+		t.Error("HOME=/ accepted on macOS")
+	}
+}

@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/imohiyoko/agent/internal/spec"
@@ -142,8 +143,18 @@ func overlapsHome(dir, home string) bool {
 }
 
 // hidden are the paths no process of ns may read, whatever it declares.
-func (c *Config) hidden(ns *spec.Namespace) []string {
+func (c *Config) hidden(ns *spec.Namespace, set *spec.Set) []string {
 	out := []string{c.PrivateDir()}
+	for _, name := range set.Names() { // other namespaces' work, wherever it is
+		if name == ns.Name {
+			continue
+		}
+		for _, w := range set.Namespaces[name].Filesystem.Writable {
+			if !overlapsAny(w, ns.Filesystem.Writable) {
+				out = append(out, w)
+			}
+		}
+	}
 	if dir := c.secretsDir(ns); dir != "" {
 		out = append(out, dir)
 		if real := resolve(c.SecretsFile); !isInside(real, resolve(dir)) {
@@ -152,4 +163,36 @@ func (c *Config) hidden(ns *spec.Namespace) []string {
 		return out
 	}
 	return append(out, c.SecretsFile)
+}
+
+func overlapsAny(p string, others []string) bool {
+	for _, o := range others {
+		if overlaps(p, o) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandVisible refuses a command that the sandbox of ns would not find: it
+// is under HOME, or leads there, and no declared path shows it.
+func (c *Config) commandVisible(ns *spec.Namespace, name string) error {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return fmt.Errorf("command %s not found", name)
+	}
+	shown := append(append([]string{}, ns.Filesystem.Readable...), ns.Filesystem.Writable...)
+	for _, p := range pathForms(path) {
+		if !isInside(p, filepath.Clean(c.Home)) && !isInside(p, resolve(c.Home)) {
+			continue
+		}
+		ok := false
+		for _, d := range shown {
+			ok = ok || isInside(p, filepath.Clean(d)) || isInside(p, resolve(d))
+		}
+		if !ok {
+			return fmt.Errorf("command %s is in the home directory (%s), which agents cannot see; add its directory to filesystem.readable", name, p)
+		}
+	}
+	return nil
 }

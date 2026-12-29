@@ -68,7 +68,7 @@ func TestHiddenSecretsDir(t *testing.T) {
 	ns := &spec.Namespace{Name: "a", Filesystem: spec.Filesystem{Writable: []string{j("mixed/work")}}}
 	hidden := func(file string) string {
 		c := &Config{StateDir: j("state"), SecretsFile: j(file), Home: home}
-		return strings.TrimPrefix(strings.Join(c.hidden(ns), " "), j("state/private")+" ")
+		return strings.TrimPrefix(strings.Join(c.hidden(ns, &spec.Set{}), " "), j("state/private")+" ")
 	}
 	for file, want := range map[string]string{
 		".config/nsctl/secrets.yaml": j(".config/nsctl"),
@@ -127,9 +127,11 @@ func TestWritableSwappedForLink(t *testing.T) {
 	mkdirs(t, sub)
 	ns := e.srv.nsSet().Namespaces["a"]
 	ns.Filesystem.Writable = append(ns.Filesystem.Writable, sub)
-	if _, err := e.srv.runs.start(ns, "second", "alice", launch{}); err != nil {
+	run, err := e.srv.runs.start(ns, "second", "alice", launch{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	e.srv.runs.wait(run.ID) // stopping a run that has just begun can take 10 s
 	os.Remove(sub)
 	os.Symlink(e.nsDir, sub)
 	if _, err := e.srv.runs.start(ns, "second", "alice", launch{}); err == nil || !strings.Contains(err.Error(), "overlaps") {
@@ -146,4 +148,41 @@ func waitFor(t *testing.T, path string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("%s did not appear", path)
+}
+
+func TestCommandVisible(t *testing.T) {
+	home := t.TempDir()
+	j := func(p string) string { return filepath.Join(home, p) }
+	mkdirs(t, j("bin"), j("share"), j("work"))
+	os.WriteFile(j("share/tool"), []byte("#!/bin/sh\n"), 0o700)
+	os.Symlink(j("share/tool"), j("bin/tool"))
+	c := &Config{Home: home}
+	try := func(cmd string, readable ...string) error {
+		return c.commandVisible(&spec.Namespace{Filesystem: spec.Filesystem{Readable: readable, Writable: []string{j("work")}}}, cmd)
+	}
+	for _, rs := range [][]string{nil, {j("bin")}, {j("share")}} {
+		if err := try(j("bin/tool"), rs...); err == nil || !strings.Contains(err.Error(), "filesystem.readable") {
+			t.Errorf("readable %v: %v", rs, err)
+		}
+	}
+	for _, rs := range [][]string{{j("bin"), j("share")}, {home}} {
+		if err := try(j("bin/tool"), rs...); err != nil {
+			t.Errorf("readable %v: %v", rs, err)
+		}
+	}
+	if err := try("sh"); err != nil {
+		t.Errorf("a system command: %v", err)
+	}
+}
+
+func TestOtherNamespacesWorkIsHidden(t *testing.T) {
+	c := &Config{StateDir: "/s", SecretsFile: "/x/secrets.yaml", Home: "/nonexistent-home"}
+	ns := func(n string, w ...string) *spec.Namespace {
+		return &spec.Namespace{Name: n, Filesystem: spec.Filesystem{Writable: w}}
+	}
+	a := ns("a", "/srv/a", "/srv/shared")
+	got := strings.Join(c.hidden(a, &spec.Set{Namespaces: map[string]*spec.Namespace{"a": a, "b": ns("b", "/srv/b", "/srv/shared/b")}}), " ")
+	if !strings.Contains(got, "/srv/b") || strings.Contains(got, "/srv/shared") || strings.Contains(got, "/srv/a") {
+		t.Errorf("hidden: %s", got)
+	}
 }

@@ -133,14 +133,27 @@ func Doctor(c *Config, w io.Writer) int {
 				line("fail", "%s: secret %s: %v", name, sn, err)
 			}
 		}
+		for _, p := range ns.Filesystem.Readable {
+			if _, err := os.Stat(p); err != nil {
+				line("warn", "%s: readable path %s does not exist", name, p)
+			}
+			if spec.IsHome(p, c.Home) {
+				line("warn", "%s: readable shows the whole home directory, with every key in it that deny_read does not list", name)
+			}
+		}
 		for _, p := range ns.Filesystem.Writable {
 			if _, err := os.Stat(p); err != nil {
 				line("fail", "%s: writable path %s does not exist", name, p)
 			}
 		}
 		for _, a := range ns.Agents {
-			if _, err := exec.LookPath(a.Command[0]); err != nil {
-				line("fail", "%s: agent %s: command %s not found", name, a.Name, a.Command[0])
+			for _, argv := range [][]string{a.Command, a.Interactive} {
+				if len(argv) == 0 {
+					continue
+				}
+				if err := c.commandVisible(ns, argv[0]); err != nil {
+					line("fail", "%s: agent %s: %v", name, a.Name, err)
+				}
 			}
 			for _, msg := range routeProblems(ns, &a) {
 				line("warn", "%s: agent %s: %s", name, a.Name, msg)
@@ -153,8 +166,8 @@ func Doctor(c *Config, w io.Writer) int {
 			if len(m.Command) == 0 {
 				continue // remote server
 			}
-			if _, err := exec.LookPath(m.Command[0]); err != nil {
-				line("fail", "%s: mcp server %s: command %s not found", name, m.Name, m.Command[0])
+			if err := c.commandVisible(ns, m.Command[0]); err != nil {
+				line("fail", "%s: mcp server %s: %v", name, m.Name, err)
 			}
 		}
 		if err := c.checkWritable(ns, set); err != nil {

@@ -48,6 +48,10 @@ credentials:
         paths: ["/repos/imohiyoko/**"]
 
 filesystem:
+  # HOME は既定で見えない。HOME に入れたコマンドの場所を書く(足りなければ nsctl doctor が言う)
+  readable:
+    - ~/.local/bin
+    - ~/.local/share/claude
   writable:
     - ~/work/research
     - ~/agents/research

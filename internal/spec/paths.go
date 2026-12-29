@@ -88,3 +88,15 @@ func inside(p, dir string) bool {
 	rel, err := filepath.Rel(strings.ToLower(dir), strings.ToLower(p))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
+
+// IsHome reports whether p is HOME or a directory above it.
+func IsHome(p, home string) bool {
+	for _, p := range pathForms(p) {
+		for _, h := range pathForms(home) {
+			if inside(h, p) {
+				return true
+			}
+		}
+	}
+	return false
+}

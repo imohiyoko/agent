@@ -352,8 +352,10 @@ func getenvDefault(k, d string) string {
 
 func (s *Server) sandboxSpec(rt *nsRuntime, ns *spec.Namespace, withMCP bool) sandbox.Spec {
 	sp := sandbox.Spec{
+		Home:        s.cfg.Home,
+		Readable:    append([]string{}, ns.Filesystem.Readable...),
 		Writable:    append([]string{}, ns.Filesystem.Writable...),
-		DenyRead:    append(append([]string{}, ns.Filesystem.DenyRead...), s.cfg.hidden(ns)...),
+		DenyRead:    append(append([]string{}, ns.Filesystem.DenyRead...), s.cfg.hidden(ns, s.nsSet())...),
 		ProxySocket: rt.proxySock,
 		ProxyPort:   rt.proxyPort,
 		Self:        s.self,
@@ -374,6 +376,9 @@ func (s *Server) mcpCommand(rt *nsRuntime, srv *spec.MCPServer) (*exec.Cmd, erro
 		return nil, err
 	}
 	sp := s.sandboxSpec(rt, ns, false)
+	if err := s.cfg.commandVisible(ns, srv.Command[0]); err != nil {
+		return nil, fmt.Errorf("mcp server %s: %w", srv.Name, err)
+	}
 	sp.Command = srv.Command
 	sp.Workdir = "/tmp"
 	ep := sp.Plan(s.goos)
@@ -490,6 +495,9 @@ func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, 
 			continue
 		}
 		argv = append(argv, fill(arg))
+	}
+	if err := s.cfg.commandVisible(ns, argv[0]); err != nil {
+		return nil, err
 	}
 	sp.Command = argv
 	home := s.cfg.Home

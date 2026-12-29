@@ -78,7 +78,8 @@ func parseUnixSockets(r io.Reader) ([]string, error) {
 // hideHostSockets returns the bwrap arguments that hide the runtime
 // directories and the given socket files. Sockets under a writable path stay
 // visible: the declaration gives that directory to the namespace.
-func hideHostSockets(sockets, writable []string) []string {
+// So do those in gone (directories already replaced), except under shown.
+func hideHostSockets(sockets, writable, gone, shown []string) []string {
 	var a, hidden []string
 	for _, d := range runtimeDirs {
 		real, err := filepath.EvalSymlinks(d)
@@ -100,7 +101,16 @@ func hideHostSockets(sockets, writable []string) []string {
 		}
 		skip = append(skip, w)
 	}
+	shownReal := make([]string, 0, len(shown))
+	for _, p := range shown {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			shownReal = append(shownReal, real)
+		}
+	}
 	for _, s := range sockets {
+		if within(s, gone) && !within(s, shownReal) {
+			continue
+		}
 		if !within(s, skip) {
 			a = append(a, "--ro-bind", "/dev/null", s)
 		}
