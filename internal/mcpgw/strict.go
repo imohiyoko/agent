@@ -6,21 +6,54 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode"
 )
 
 // errAmbiguous is returned for JSON that different parsers could read
 // differently: an object with the same key twice, also when the keys differ
 // only in case (encoding/json matches struct fields case-insensitively, so
 // {"method":"tools/call","Method":"ping"} would be checked as ping and run
-// as tools/call by a server that keeps the first key).
+// as tools/call by a server that keeps the first key). "Differ only in case"
+// means Unicode simple folding, as in encoding/json: U+017F folds to "s".
 var errAmbiguous = errors.New("duplicate or case-colliding object keys")
 
-// decodeStrict decodes one JSON-RPC message, refusing ambiguous JSON.
+// decodeStrict decodes one JSON-RPC message, refusing ambiguous JSON. Only the
+// exact field names are read, so a key like "Method" is never taken for
+// "method"; other keys are dropped when the message is sent on.
 func decodeStrict(b []byte, m *message) error {
 	if err := checkKeys(json.NewDecoder(bytes.NewReader(b))); err != nil {
 		return err
 	}
-	return json.Unmarshal(b, m)
+	var f map[string]json.RawMessage
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	if f == nil { // the body was null
+		return errors.New("not an object")
+	}
+	*m = message{ID: f["id"], Params: f["params"], Result: f["result"], Error: f["error"]}
+	for k, dst := range map[string]*string{"jsonrpc": &m.JSONRPC, "method": &m.Method} {
+		if v, ok := f[k]; ok {
+			if err := json.Unmarshal(v, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// foldKey maps keys that encoding/json treats as the same field name to the
+// same string: each rune becomes the smallest one it folds to.
+func foldKey(k string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			n := unicode.SimpleFold(r)
+			if n <= r {
+				return n
+			}
+			r = n
+		}
+	}, k)
 }
 
 func checkKeys(dec *json.Decoder) error {
@@ -54,7 +87,7 @@ func checkValue(dec *json.Decoder, depth int) error {
 			if err != nil {
 				return err
 			}
-			k := strings.ToLower(kt.(string))
+			k := foldKey(kt.(string))
 			if seen[k] {
 				return errAmbiguous
 			}

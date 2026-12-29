@@ -533,6 +533,11 @@ func TestRemoteMCP(t *testing.T) {
 	if !strings.Contains(out, "not allowed") || len(calls) != n {
 		t.Errorf("denied tool reached the server: %q %v", out, calls)
 	}
+	// A key that encoding/json folds to "params" must not hide the real one.
+	out, _ = post(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_file"},"param\u017f":{"name":"read_file"}}`)
+	if !strings.Contains(out, "error") || len(calls) != n {
+		t.Errorf("ambiguous call reached the server: %q %v", out, calls)
+	}
 
 	// The agent cannot skip the gateway by calling the route itself.
 	px := &http.Client{Transport: &http.Transport{
