@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
+	"github.com/imohiyoko/agent/internal/sandbox"
 	"github.com/imohiyoko/agent/internal/spec"
 )
 
@@ -205,30 +206,35 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 			ports.close()
 		}
 	}
-	cmd, err := r.s.agentCommand(rt, ns, a, l, run.ID, ports)
+	cmd, err := sandbox.Start(func() (*exec.Cmd, error) {
+		cmd, err := r.s.agentCommand(rt, ns, a, l, run.ID, ports)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.Truncate(0); err != nil { // what bwrap said in an earlier try
+			return nil, err
+		}
+		if interactive {
+			// The output goes to the person's terminal only.
+			fmt.Fprintf(f, "nsctl: interactive session in a terminal; its output is not recorded\n")
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Terminal.Stdin, l.Terminal.Stdout, l.Terminal.Stderr
+			// A session of its own, so the terminal's job control and the
+			// nsctl process's own terminal (if any) do not get mixed up.
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		} else {
+			out := &capped{f: f, left: r.s.cfg.MaxLogBytes}
+			cmd.Stdout, cmd.Stderr = out, out
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			// A process left behind may hold the output open: do not wait
+			// for it.
+			cmd.WaitDelay = outputGrace
+		}
+		return cmd, nil
+	})
 	if err != nil {
 		closePorts()
 		f.Close()
 		return fail(err)
-	}
-	if interactive {
-		// The output goes to the person's terminal only.
-		fmt.Fprintf(f, "nsctl: interactive session in a terminal; its output is not recorded\n")
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Terminal.Stdin, l.Terminal.Stdout, l.Terminal.Stderr
-		// A session of its own, so the terminal's job control and the nsctl
-		// process's own terminal (if any) do not get mixed up.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	} else {
-		out := &capped{f: f, left: r.s.cfg.MaxLogBytes}
-		cmd.Stdout, cmd.Stderr = out, out
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		// A process left behind may hold the output open: do not wait for it.
-		cmd.WaitDelay = outputGrace
-	}
-	if err := cmd.Start(); err != nil {
-		closePorts()
-		f.Close()
-		return fail(fmt.Errorf("start: %w", err))
 	}
 	r.mu.Lock()
 	run.cmd = cmd

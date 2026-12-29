@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
+	"github.com/imohiyoko/agent/internal/sandbox"
 	"github.com/imohiyoko/agent/internal/spec"
 )
 
@@ -403,20 +404,23 @@ func (g *Gateway) open(srv *spec.MCPServer) (*session, error) {
 }
 
 func (g *Gateway) launch(srv *spec.MCPServer) (*session, error) {
-	cmd, err := g.start(srv)
+	var stdin io.WriteCloser
+	var stdout io.ReadCloser
+	cmd, err := sandbox.Start(func() (*exec.Cmd, error) {
+		cmd, err := g.start(srv)
+		if err != nil {
+			return nil, err
+		}
+		if stdin, err = cmd.StdinPipe(); err != nil {
+			return nil, err
+		}
+		if stdout, err = cmd.StdoutPipe(); err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		return cmd, nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	idb := make([]byte, 16)

@@ -30,13 +30,7 @@ import (
 // The test binary doubles as nsctl (sandbox-init) and as a fake MCP server.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-init" {
-		args := os.Args[2:]
-		var fwd []string
-		for len(args) > 0 && args[0] != "--" {
-			fwd = append(fwd, args[1])
-			args = args[2:]
-		}
-		os.Exit(sandbox.Init(fwd, args[1:]))
+		os.Exit(sandbox.InitMain(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "fake-mcp" {
 		sc := bufio.NewScanner(os.Stdin)

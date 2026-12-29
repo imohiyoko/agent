@@ -8,9 +8,41 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 )
+
+// InitMain is the sandbox-init command: options, "--", the command to run.
+func InitMain(args []string) int {
+	var fwd []string
+	for len(args) > 0 {
+		switch {
+		case args[0] == "--":
+			return Init(fwd, args[1:])
+		case args[0] == "--forward" && len(args) > 1:
+			fwd = append(fwd, args[1])
+			args = args[2:]
+		case args[0] == "--ready-fd" && len(args) > 1:
+			// Tell Start that bwrap is done, and close the pipe before the
+			// command runs, so the command does not get it.
+			fd, err := strconv.Atoi(args[1])
+			if err != nil || fd < 3 {
+				fmt.Fprintf(os.Stderr, "nsctl sandbox-init: bad --ready-fd %q\n", args[1])
+				return 2
+			}
+			f := os.NewFile(uintptr(fd), "ready")
+			_, _ = f.Write([]byte{1})
+			_ = f.Close()
+			args = args[2:]
+		default:
+			fmt.Fprintf(os.Stderr, "nsctl sandbox-init: unexpected %q\n", args[0])
+			return 2
+		}
+	}
+	fmt.Fprintln(os.Stderr, "nsctl sandbox-init: missing -- command")
+	return 2
+}
 
 // Init runs inside the Linux sandbox. It listens on each "addr=socket"
 // forward, copies connections to the unix socket, runs the command and exits

@@ -127,13 +127,7 @@ func TestLinuxSandbox(t *testing.T) {
 // The test binary doubles as nsctl for sandbox-init.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-init" {
-		args := os.Args[2:]
-		var fwd []string
-		for len(args) > 0 && args[0] != "--" {
-			fwd = append(fwd, args[1])
-			args = args[2:]
-		}
-		os.Exit(Init(fwd, args[1:]))
+		os.Exit(InitMain(os.Args[2:]))
 	}
 	if len(os.Args) == 3 && os.Args[1] == "dial-unix" {
 		c, err := net.Dial("unix", os.Args[2])
