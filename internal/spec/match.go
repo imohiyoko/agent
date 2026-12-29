@@ -65,14 +65,21 @@ func (c *Credential) Allow(method, path string) bool {
 }
 
 // PathMatch matches a URL path against a glob: "*" matches within one
-// segment, "**" (a whole segment) matches zero or more segments. Paths with
-// "." or ".." segments never match, so a rule cannot be escaped with them.
+// segment, "**" (a whole segment) matches zero or more segments.
+//
+// path is the decoded path without the query (url.URL.Path), and the whole of
+// it is judged: what is matched here must be what is sent upstream. Paths that
+// an upstream could read as a different path never match:
+//   - "." and ".." segments, also with a ";parameter" (some servers drop it
+//     before resolving the segment),
+//   - "?" and "#" (they were %3F and %23 in the request) and "\\".
 func PathMatch(pattern, path string) bool {
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
+	if strings.ContainsAny(path, `?#\`) {
+		return false
 	}
 	ps := strings.Split(strings.Trim(path, "/"), "/")
 	for _, s := range ps {
+		s, _, _ = strings.Cut(s, ";")
 		if s == "." || s == ".." {
 			return false
 		}

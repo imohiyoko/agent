@@ -116,6 +116,8 @@ func TestGatewayFiltersTools(t *testing.T) {
 	for _, b := range []string{
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","Method":"ping","params":{"name":"delete_file"}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"delete_file","Name":"read_file"}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"delete_file"},"paramſ":{"name":"read_file"}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"Name":"read_file"}}`,
 	} {
 		if _, m = post(t, url, sid, b); m["error"] == nil {
 			t.Fatalf("ambiguous message was accepted: %s -> %v", b, m)
@@ -149,7 +151,8 @@ func TestConfigJSON(t *testing.T) {
 }
 
 func TestDecodeStrict(t *testing.T) {
-	for _, b := range []string{`{"a":1,"a":2}`, `{"x":{"k":1,"K":2}}`, `[{"a":1,"A":1}]`, `{"a":1} {}`} {
+	for _, b := range []string{`{"a":1,"a":2}`, `{"x":{"k":1,"K":2}}`, `[{"a":1,"A":1}]`, `{"a":1} {}`,
+		"{\"params\":1,\"paramſ\":2}", `{"params":1,"param\u017f":2}`, "{\"k\":1,\"K\":2}", `null`} {
 		var m message
 		if decodeStrict([]byte(b), &m) == nil {
 			t.Errorf("%s must be rejected", b)
@@ -158,6 +161,41 @@ func TestDecodeStrict(t *testing.T) {
 	var m message
 	if err := decodeStrict([]byte(`{"jsonrpc":"2.0","id":1,"method":"x","params":{"a":[{"b":1},{"b":2}]}}`), &m); err != nil {
 		t.Errorf("valid message rejected: %v", err)
+	}
+}
+
+// A key that only looks like a field name is not read as that field.
+func TestDecodeStrictExactNames(t *testing.T) {
+	var m message
+	if err := decodeStrict([]byte(`{"jsonrpc":"2.0","id":1,"Method":"ping","param\u017f":{},"extra":1}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Method != "" || m.Params != nil || string(m.ID) != "1" {
+		t.Fatalf("read inexact names: %+v", m)
+	}
+}
+
+// foldKey must agree with encoding/json about which keys are the same field.
+// U+3000 is past every rune that folds to an ASCII letter (the last is U+212A).
+func TestFoldKeyMatchesEncodingJSON(t *testing.T) {
+	for r := rune(1); r < 0x3000; r++ {
+		if r == '"' || r == '\\' || r < 0x20 {
+			continue
+		}
+		var v struct {
+			Params int `json:"params"`
+			K      int `json:"k"`
+		}
+		for _, name := range []string{"param" + string(r), string(r)} {
+			v.Params, v.K = 0, 0
+			if err := json.Unmarshal([]byte(`{"`+name+`":1}`), &v); err != nil {
+				t.Fatal(err)
+			}
+			got := foldKey(name) == foldKey("params") || foldKey(name) == foldKey("k")
+			if want := v.Params+v.K > 0; got != want {
+				t.Fatalf("%q: foldKey says same field = %v, encoding/json says %v", name, got, want)
+			}
+		}
 	}
 }
 

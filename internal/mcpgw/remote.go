@@ -59,6 +59,12 @@ func (g *Gateway) serveRemote(w http.ResponseWriter, r *http.Request, srv *spec.
 				return
 			}
 		}
+		// Send the message that was checked, not the bytes it was read from:
+		// the server's parser may read those differently.
+		if body, err = json.Marshal(m); err != nil {
+			writeJSON(w, rpcError(m.ID, -32600, "invalid message"))
+			return
+		}
 	case http.MethodDelete:
 	default:
 		w.Header().Set("Allow", "POST, DELETE")

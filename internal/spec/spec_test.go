@@ -160,7 +160,15 @@ func TestPathMatch(t *testing.T) {
 		{"/repos/imohiyoko/**", "/repos/other/x", false},
 		{"/repos/**", "/repos/../admin", false},
 		{"/repos/**", "/repos/./x", false},
-		{"/v1/messages", "/v1/messages?x=1", true},
+		// The query is never part of the path; a "?" or "#" here was %3F or
+		// %23 in the request and must not hide what follows it.
+		{"/v1/messages", "/v1/messages?x=1", false},
+		{"/repos/**", "/repos?/../admin", false},
+		{"/repos/**", "/repos#/../admin", false},
+		{"/repos/**", "/repos/a?b", false},
+		{"/repos/**", `/repos/..\admin`, false},
+		{"/repos/**", "/repos/..;x=1/admin", false},
+		{"/repos/**", "/repos/a;x=1/b", true},
 		{"/v1/messages", "/v1/messages/x", false},
 		{"/a/*.json", "/a/b.json", true},
 		{"/a/*.json", "/a/b.txt", false},
