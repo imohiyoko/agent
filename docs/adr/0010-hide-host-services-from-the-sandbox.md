@@ -61,7 +61,15 @@ OS に検証を任せるプログラムで外と話したいときは、`network
 
 ## 確認の状態(2026-12-29)
 
-@@STATUS@@
+どれも `internal/sandbox/` のテストで、サンドボックスの外では同じ操作ができることも一緒に確かめた。
+
+- **確認済み**(Linux、bwrap 0.9.0、実行した結果): HOME と `/run` に置いたホストの unix socket に、中から繋がらない。
+- **確認済み**(macOS 15、CI の実機、実行した結果):
+  - 中から `launchctl submit` で外のプログラムを動かせない。
+  - Keychain の項目と、クリップボードを読めない。
+  - shell、`git`、`python3`、`node`(ファイルの監視を含む)、loopback での待ち受け、子プロセスへの signal は動く。
+- **未確認**: macOS で、Claude Code・Codex CLI・Gemini CLI を実際に動かすこと。動かないときは、`log stream --predicate 'eventMessage CONTAINS "deny"'` で拒否されたサービスの名前を見て、`darwinServices` に足してよいかを判断する。
+- **未確認**: trustd を外したときの、Go で書かれたプログラムの HTTPS の失敗(上の表に書いた影響は、仕組みからの推測)。
 
 ## 検討した代替案
 

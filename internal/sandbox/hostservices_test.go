@@ -174,6 +174,9 @@ func TestDarwinHostServices(t *testing.T) {
 		"loopback": `python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen()'`,
 	} {
 		if out, err := run(false, script); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Errorf("control: %s does not work outside the sandbox: %v %s", name, err, out)
+			}
 			t.Logf("%s: does not work outside either, skipped: %v %s", name, err, out)
 			continue
 		}
@@ -196,10 +199,10 @@ func TestDarwinHostServices(t *testing.T) {
 		return false
 	}
 	out, err := run(false, submit+outside+"/control")
-	_ = exec.Command("launchctl", "remove", label).Run()
 	if !appears(outside + "/control") {
 		t.Errorf("control: launchctl submit does nothing here: %v %s", err, out)
 	}
+	_ = exec.Command("launchctl", "remove", label).Run() // launchd keeps restarting it
 	if out, _ := run(true, submit+outside+"/escaped"); appears(outside + "/escaped") {
 		t.Errorf("launchd ran a program for the sandbox: %s", out)
 	}
