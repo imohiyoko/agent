@@ -32,8 +32,9 @@ jobs:
       - run: bash scripts/check.sh
 
   macos:
-    # arm64 の macOS は GitHub のマシンが足りず、割り当てられずに 15 分で取り消されることが多い(2026-12)
-    runs-on: macos-15-intel
+    # PR では飛ばす(飛ばした検査は成功として扱われる)。マージの後に main で動かす(ADR 0014)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
