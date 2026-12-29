@@ -15,7 +15,6 @@ package sandbox
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,9 +113,8 @@ func Command(s Spec) (*Cmd, error) {
 			return nil, err
 		}
 		// Before the arguments are made: a later change is noticed by Start.
-		out.sockets, out.denied = statAll(s.hostSockets, os.Lstat), statAll(s.DenyRead, os.Stat)
-		maps.DeleteFunc(out.denied, func(_ string, st os.FileInfo) bool { return st == nil })
-		argv, err = LinuxArgs(s)
+		out.sockets = statAll(s.hostSockets)
+		argv, out.hidden, err = linuxArgs(s)
 		out.initEnd = len(argv) - len(s.Command) - 1 // the "--" before the command
 	case "darwin":
 		argv, err = DarwinArgs(s)
@@ -138,8 +136,14 @@ func Command(s Spec) (*Cmd, error) {
 
 // LinuxArgs builds the bwrap command line.
 func LinuxArgs(s Spec) ([]string, error) {
+	a, _, err := linuxArgs(s)
+	return a, err
+}
+
+// linuxArgs also returns the DenyRead paths that the command line hides.
+func linuxArgs(s Spec) (args, hidden []string, err error) {
 	if s.Self == "" {
-		return nil, errors.New("the nsctl binary (Self) is required on Linux")
+		return nil, nil, errors.New("the nsctl binary (Self) is required on Linux")
 	}
 	a := []string{
 		"bwrap",
@@ -154,7 +158,7 @@ func LinuxArgs(s Spec) ([]string, error) {
 	if s.Home != "" {
 		home, err := realHome(s.Home)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		a = append(a, "--tmpfs", home)
 		gone = append(gone, home)
@@ -169,7 +173,7 @@ func LinuxArgs(s Spec) ([]string, error) {
 	a = append(a, hideHostSockets(s.hostSockets, s.Writable, gone, s.Readable)...)
 	for _, w := range s.Writable {
 		if _, err := os.Stat(w); err != nil {
-			return nil, fmt.Errorf("writable path %s: %w", w, err)
+			return nil, nil, fmt.Errorf("writable path %s: %w", w, err)
 		}
 		a = append(a, "--bind", w, w)
 	}
@@ -184,6 +188,7 @@ func LinuxArgs(s Spec) ([]string, error) {
 		} else {
 			a = append(a, "--ro-bind", "/dev/null", d)
 		}
+		hidden = append(hidden, d)
 	}
 	a = append(a, "--dir", innerDir, "--ro-bind", s.Self, innerDir+"/nsctl")
 	init := []string{innerDir + "/nsctl", "sandbox-init"}
@@ -205,7 +210,7 @@ func LinuxArgs(s Spec) ([]string, error) {
 	a = append(a, init...)
 	a = append(a, "--")
 	a = append(a, s.Command...)
-	return a, nil
+	return a, hidden, nil
 }
 
 // realHome returns the home directory with links followed, as a path that can

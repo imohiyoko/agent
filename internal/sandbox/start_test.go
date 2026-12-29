@@ -93,15 +93,18 @@ func TestStartVanishingSocket(t *testing.T) {
 	}
 }
 
-// A DenyRead file that goes away, also behind a link that stays, is not a
-// reason to try again: the new try would not cover it if it came back.
+// If a DenyRead file went away, there is no other try that does not hide it,
+// also if it was behind a link that stays: it could come back.
 func TestStartDenyReadGone(t *testing.T) {
 	if _, err := exec.LookPath("bwrap"); err != nil || runtime.GOOS != "linux" {
 		t.Skip("linux with bwrap only")
 	}
 	self, _ := os.Executable()
-	for _, name := range []string{"key", "link"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, deny string
+		try        int // the build in which the file goes away
+	}{{"before bwrap", "key", 1}, {"behind a link", "link", 1}, {"before the next try", "key", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := homeDir(t)
 			key, sock := filepath.Join(dir, "key"), filepath.Join(dir, "sock")
 			if err := os.WriteFile(key, []byte("secret-a"), 0o600); err != nil {
@@ -118,18 +121,23 @@ func TestStartDenyReadGone(t *testing.T) {
 			var out bytes.Buffer
 			cmd, err := Start(func() (*Cmd, error) {
 				tries++
-				cmd, err := Command(Spec{Command: []string{"echo", "ran"}, DenyRead: []string{filepath.Join(dir, name)}, Workdir: "/tmp", Self: self})
+				if tries == 2 && tc.try == 2 {
+					os.Remove(key)
+				}
+				cmd, err := Command(Spec{Command: []string{"echo", "ran"}, DenyRead: []string{filepath.Join(dir, tc.deny)}, Workdir: "/tmp", Self: self})
 				l.Close()
-				os.Remove(key)
+				if tc.try == 1 {
+					os.Remove(key)
+				}
 				if cmd != nil {
 					cmd.Stdout = &out
 				}
 				return cmd, err
 			})
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				_ = cmd.Wait()
 			}
-			if err := cmd.Wait(); err == nil || tries != 1 || out.Len() != 0 {
+			if err == nil || !strings.Contains(err.Error(), "went away") || tries != 2 || out.Len() != 0 {
 				t.Errorf("%d tries, %v, output %q", tries, err, out.String())
 			}
 		})
@@ -144,25 +152,25 @@ func TestChanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !changed(statAll([]string{f}, os.Lstat), os.Lstat) {
+	if !changed(statAll([]string{f})) {
 		t.Error("a file that was gone right after it was listed")
 	}
 	write(f)
-	before := statAll([]string{f}, os.Lstat)
-	if changed(before, os.Lstat) {
+	before := statAll([]string{f})
+	if changed(before) {
 		t.Error("the same file")
 	}
 	write(f + "2")
 	if err := os.Rename(f+"2", f); err != nil {
 		t.Fatal(err)
 	}
-	if !changed(before, os.Lstat) {
+	if !changed(before) {
 		t.Error("a replaced file was not noticed")
 	}
 	if err := os.Remove(f); err != nil {
 		t.Fatal(err)
 	}
-	if !changed(before, os.Lstat) {
+	if !changed(before) {
 		t.Error("a removed file was not noticed")
 	}
 }

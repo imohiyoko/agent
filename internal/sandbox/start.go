@@ -22,7 +22,7 @@ type Cmd struct {
 
 	initEnd int                    // where options of sandbox-init can be added; 0: not bwrap
 	sockets map[string]os.FileInfo // the host sockets to cover, as listed
-	denied  map[string]os.FileInfo // the DenyRead paths there are
+	hidden  []string               // the DenyRead paths that are hidden
 }
 
 // Start starts the command that build returns, and returns it running.
@@ -32,11 +32,26 @@ type Cmd struct {
 // machine can do that at any time, so Start then builds the command again,
 // with a new listing. build is called once for each try and must set up
 // everything (output, pipes); in an earlier try only bwrap ran, never the
-// command. No try leaves a socket uncovered to get through, and there is no
-// other try if a DenyRead path changed: a new one would not cover it.
+// command. No try leaves a socket uncovered to get through, and every try must
+// hide the DenyRead paths that the first one hid: one that went away meanwhile
+// could come back, so Start fails then.
 func Start(build func() (*Cmd, error)) (*exec.Cmd, error) {
+	var hidden []string
+	checked := func() (*Cmd, error) {
+		c, err := build()
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range hidden {
+			if !slices.Contains(c.hidden, p) && c.Err == nil {
+				c.Err = fmt.Errorf("%s went away while the sandbox started", p) // c.Start returns it, and closes the pipes
+			}
+		}
+		hidden = c.hidden
+		return c, nil
+	}
 	for try := 1; ; try++ {
-		cmd, again, err := startOnce(build)
+		cmd, again, err := startOnce(checked)
 		if err != nil || !again || try == maxStarts {
 			return cmd, err
 		}
@@ -72,26 +87,22 @@ func startOnce(build func() (*Cmd, error)) (cmd *exec.Cmd, again bool, err error
 	n, err := r.Read(make([]byte, 1))
 	// A slow setup is left to the caller, which can stop the command.
 	failed := n == 0 && !errors.Is(err, os.ErrDeadlineExceeded)
-	return c.Cmd, failed && changed(c.sockets, os.Lstat) && !changed(c.denied, os.Stat), nil
+	return c.Cmd, failed && changed(c.sockets), nil
 }
 
-// statFunc is os.Lstat for sockets, and os.Stat for DenyRead paths: these may be
-// links, and what they lead to is what gets hidden.
-type statFunc func(string) (os.FileInfo, error)
-
 // statAll returns the files as they are now (nil: gone).
-func statAll(paths []string, stat statFunc) map[string]os.FileInfo {
+func statAll(paths []string) map[string]os.FileInfo {
 	m := map[string]os.FileInfo{}
 	for _, p := range paths {
-		m[p], _ = stat(p)
+		m[p], _ = os.Lstat(p)
 	}
 	return m
 }
 
 // changed reports whether one of the files is gone or another file now.
-func changed(before map[string]os.FileInfo, stat statFunc) bool {
+func changed(before map[string]os.FileInfo) bool {
 	for p, old := range before {
-		now, err := stat(p)
+		now, err := os.Lstat(p)
 		if old == nil || err != nil || !os.SameFile(old, now) {
 			return true
 		}
