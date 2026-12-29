@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# 同じ PR に新しい commit が来たら、古いほうの検査は待たずにやめる
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -27,7 +32,8 @@ jobs:
       - run: bash scripts/check.sh
 
   macos:
-    runs-on: macos-15
+    # arm64 の macOS は GitHub のマシンが足りず、割り当てられずに 15 分で取り消されることが多い(2026-12)
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
