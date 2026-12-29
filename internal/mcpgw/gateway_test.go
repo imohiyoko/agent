@@ -3,6 +3,7 @@ package mcpgw
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/imohiyoko/agent/internal/audit"
+	"github.com/imohiyoko/agent/internal/sandbox"
 	"github.com/imohiyoko/agent/internal/spec"
 )
 
@@ -61,10 +63,10 @@ func fakeServer() {
 
 func setup(t *testing.T) *httptest.Server {
 	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "fake", Command: []string{"x"}, Tools: []string{"read_file"}}}}}
-	g := New(ns, func(s *spec.MCPServer) (*exec.Cmd, error) {
+	g := New(ns, func(s *spec.MCPServer) (*sandbox.Cmd, error) {
 		c := exec.Command(os.Args[0])
 		c.Env = append(os.Environ(), "FAKE_MCP=1")
-		return c, nil
+		return &sandbox.Cmd{Cmd: c}, nil
 	}, audit.New(t.TempDir()))
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
@@ -228,8 +230,8 @@ func TestRelaySSEMultiLineAndCap(t *testing.T) {
 func TestCloseEndsTheWholeServer(t *testing.T) {
 	ns := &spec.Namespace{Name: "t"}
 	out := t.TempDir() + "/pid"
-	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) {
-		return exec.Command("sh", "-c", "sleep 60 & echo $! > "+out+"; wait"), nil
+	g := New(ns, func(*spec.MCPServer) (*sandbox.Cmd, error) {
+		return &sandbox.Cmd{Cmd: exec.Command("sh", "-c", "sleep 60 & echo $! > "+out+"; wait")}, nil
 	}, audit.New(t.TempDir()))
 	s, err := g.open(&spec.MCPServer{Name: "s"})
 	if err != nil {
@@ -379,7 +381,10 @@ func TestRemoteAnswerOfAnotherType(t *testing.T) {
 func TestSessionLimit(t *testing.T) {
 	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}, Tools: []string{"x"}}}}}
 	started := 0
-	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) { started++; return exec.Command("cat"), nil }, audit.New(t.TempDir()))
+	g := New(ns, func(*spec.MCPServer) (*sandbox.Cmd, error) {
+		started++
+		return &sandbox.Cmd{Cmd: exec.Command("cat")}, nil
+	}, audit.New(t.TempDir()))
 	srv := ns.MCPServer("s")
 	var all []*session
 	for i := 0; i < maxSessions; i++ {
@@ -429,7 +434,7 @@ func TestSessionLimit(t *testing.T) {
 // even when both happen at once.
 func TestSessionLookupDuringEviction(t *testing.T) {
 	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}, Tools: []string{"x"}}}}}
-	g := New(ns, func(*spec.MCPServer) (*exec.Cmd, error) { return exec.Command("cat"), nil }, audit.New(t.TempDir()))
+	g := New(ns, func(*spec.MCPServer) (*sandbox.Cmd, error) { return &sandbox.Cmd{Cmd: exec.Command("cat")}, nil }, audit.New(t.TempDir()))
 	srv := ns.MCPServer("s")
 	var all []*session
 	for i := 0; i < maxSessions; i++ {
@@ -474,5 +479,34 @@ func TestSessionLookupDuringEviction(t *testing.T) {
 		if found[i] && g.sessions[s.id] == nil {
 			t.Errorf("session %d was closed after a request found it", i)
 		}
+	}
+}
+
+// A server that is still starting when the namespace stops is stopped too.
+func TestStopWhileStarting(t *testing.T) {
+	ns := &spec.Namespace{Name: "t", MCP: spec.MCP{Servers: []spec.MCPServer{{Name: "s", Command: []string{"cat"}}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	reaped := make(chan struct{})
+	cmd := exec.Command("sleep", "60")
+	g := New(ns, func(*spec.MCPServer) (*sandbox.Cmd, error) {
+		cancel()
+		<-reaped
+		return &sandbox.Cmd{Cmd: cmd}, nil
+	}, audit.New(t.TempDir()))
+	go func() { g.Reap(ctx); close(reaped) }()
+	if s, err := g.open(ns.MCPServer("s")); err == nil {
+		s.close()
+		t.Fatal("a session was opened after the end")
+	}
+	g.mu.Lock()
+	if len(g.sessions) != 0 || g.opening != 0 {
+		t.Errorf("%d sessions, %d opening", len(g.sessions), g.opening)
+	}
+	g.mu.Unlock()
+	for i := 0; syscall.Kill(cmd.Process.Pid, 0) == nil; i++ {
+		if i == 100 {
+			t.Fatal("the server is still running")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

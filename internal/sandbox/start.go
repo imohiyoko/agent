@@ -16,6 +16,15 @@ const (
 	readyWait = 10 * time.Second
 )
 
+// Cmd is a command and, if it is wrapped in bwrap, what Start needs to know.
+type Cmd struct {
+	*exec.Cmd
+
+	initEnd int                    // where options of sandbox-init can be added; 0: not bwrap
+	sockets map[string]os.FileInfo // the host sockets to cover, as listed
+	denied  map[string]os.FileInfo // the DenyRead paths there are
+}
+
 // Start starts the command that build returns, and returns it running.
 //
 // On Linux, bwrap covers each host socket with a mount, and gives up if one of
@@ -23,70 +32,60 @@ const (
 // machine can do that at any time, so Start then builds the command again,
 // with a new listing. build is called once for each try and must set up
 // everything (output, pipes); in an earlier try only bwrap ran, never the
-// command. No try leaves a socket uncovered to get through.
-func Start(build func() (*exec.Cmd, error)) (*exec.Cmd, error) {
+// command. No try leaves a socket uncovered to get through, and there is no
+// other try if a DenyRead path changed: a new one would not cover it.
+func Start(build func() (*Cmd, error)) (*exec.Cmd, error) {
 	for try := 1; ; try++ {
-		cmd, err := build()
-		if err != nil {
-			return nil, err
-		}
-		i := initArgs(cmd.Args)
-		if i < 0 { // not bwrap: there is no setup to wait for
-			return cmd, cmd.Start()
-		}
-		r, w, err := os.Pipe()
-		if err != nil {
-			return nil, err
-		}
-		cmd.ExtraFiles = append(cmd.ExtraFiles, w)
-		cmd.Args = slices.Insert(cmd.Args, i, "--ready-fd", fmt.Sprint(2+len(cmd.ExtraFiles)))
-		before := statMasks(cmd.Args)
-		err = cmd.Start()
-		w.Close()
-		if err != nil {
-			r.Close()
-			return nil, err
-		}
-		_ = r.SetReadDeadline(time.Now().Add(readyWait))
-		n, err := r.Read(make([]byte, 1))
-		r.Close()
-		// A slow setup is left to the caller, which can stop the command. So
-		// is a failure that another try would only repeat.
-		if n == 1 || errors.Is(err, os.ErrDeadlineExceeded) || try == maxStarts || !masksChanged(before) {
-			return cmd, nil
+		cmd, again, err := startOnce(build)
+		if err != nil || !again || try == maxStarts {
+			return cmd, err
 		}
 		_ = cmd.Wait() // every process of the sandbox has ended: the pipe is closed
 	}
 }
 
-// initArgs returns where the options of sandbox-init start in a command line
-// made by LinuxArgs, or -1.
-func initArgs(args []string) int {
-	for i := 0; i+2 < len(args); i++ {
-		if args[i] == "--" {
-			if args[i+1] == innerDir+"/nsctl" && args[i+2] == "sandbox-init" {
-				return i + 3
-			}
-			return -1
-		}
+// startOnce is one try. again means that bwrap gave up because of a socket.
+func startOnce(build func() (*Cmd, error)) (cmd *exec.Cmd, again bool, err error) {
+	// Before build, which may open pipes that only cmd.Start closes.
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, false, err
 	}
-	return -1
+	defer r.Close()
+	defer w.Close()
+	c, err := build()
+	if err != nil {
+		return nil, false, err
+	}
+	if c.initEnd > 0 {
+		c.ExtraFiles = append(c.ExtraFiles, w)
+		c.Args = slices.Insert(c.Args, c.initEnd, "--ready-fd", fmt.Sprint(2+len(c.ExtraFiles)))
+	}
+	if err := c.Start(); err != nil {
+		return nil, false, err
+	}
+	if c.initEnd == 0 { // there is no setup to wait for
+		return c.Cmd, false, nil
+	}
+	w.Close()
+	_ = r.SetReadDeadline(time.Now().Add(readyWait))
+	n, err := r.Read(make([]byte, 1))
+	// A slow setup is left to the caller, which can stop the command.
+	failed := n == 0 && !errors.Is(err, os.ErrDeadlineExceeded)
+	return c.Cmd, failed && changed(c.sockets) && !changed(c.denied), nil
 }
 
-// statMasks returns the files that bwrap is told to cover, as they are now
-// (nil: gone).
-func statMasks(args []string) map[string]os.FileInfo {
+// statAll returns the files as they are now (nil: gone).
+func statAll(paths []string) map[string]os.FileInfo {
 	m := map[string]os.FileInfo{}
-	for i := 0; i+2 < len(args) && args[i] != "--"; i++ {
-		if args[i] == "--ro-bind" && args[i+1] == "/dev/null" {
-			m[args[i+2]], _ = os.Lstat(args[i+2])
-		}
+	for _, p := range paths {
+		m[p], _ = os.Lstat(p)
 	}
 	return m
 }
 
-// masksChanged reports whether one of the files is gone or another file now.
-func masksChanged(before map[string]os.FileInfo) bool {
+// changed reports whether one of the files is gone or another file now.
+func changed(before map[string]os.FileInfo) bool {
 	for p, old := range before {
 		now, err := os.Lstat(p)
 		if old == nil || err != nil || !os.SameFile(old, now) {

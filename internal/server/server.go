@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -184,7 +183,7 @@ func (s *Server) startNamespace(parent context.Context, ns *spec.Namespace, errc
 		return err
 	}
 	rt.proxySock, rt.proxyPort = psock, pport
-	rt.gateway = mcpgw.New(ns, func(srv *spec.MCPServer) (*exec.Cmd, error) {
+	rt.gateway = mcpgw.New(ns, func(srv *spec.MCPServer) (*sandbox.Cmd, error) {
 		return s.mcpCommand(rt, srv)
 	}, s.log)
 	key := make([]byte, 32)
@@ -367,7 +366,7 @@ func (s *Server) sandboxSpec(rt *nsRuntime, ns *spec.Namespace, withMCP bool) sa
 	return sp
 }
 
-func (s *Server) mcpCommand(rt *nsRuntime, srv *spec.MCPServer) (*exec.Cmd, error) {
+func (s *Server) mcpCommand(rt *nsRuntime, srv *spec.MCPServer) (*sandbox.Cmd, error) {
 	_, ns := s.current(rt.name())
 	if ns == nil {
 		return nil, errors.New("namespace removed")
@@ -449,7 +448,7 @@ func promptArg(p string) string {
 
 // agentCommand prepares a sandboxed agent run. ports are the run's own ports,
 // or nil to use the namespace's.
-func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, l launch, runID string, ports *runPorts) (*exec.Cmd, error) {
+func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, l launch, runID string, ports *runPorts) (*sandbox.Cmd, error) {
 	if err := s.cfg.checkWritable(ns, s.nsSet()); err != nil {
 		return nil, err
 	}

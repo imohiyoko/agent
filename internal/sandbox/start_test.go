@@ -31,11 +31,11 @@ func TestStartVanishingSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	conns := serveUnix(t, stays)
-	run := func(remove bool, script string) (int, string) {
+	run := func(remove bool, script string, args ...string) (int, string) {
 		t.Helper()
 		var out bytes.Buffer
 		tries := 0
-		cmd, err := Start(func() (*exec.Cmd, error) {
+		cmd, err := Start(func() (*Cmd, error) {
 			tries++
 			out.Reset()
 			var l net.Listener
@@ -46,7 +46,7 @@ func TestStartVanishingSocket(t *testing.T) {
 				}
 			}
 			cmd, err := Command(Spec{
-				Command: []string{"sh", "-c", script}, Env: []string{"PATH=" + os.Getenv("PATH")},
+				Command: append([]string{"sh", "-c", script, "sh"}, args...), Env: []string{"PATH=" + os.Getenv("PATH")},
 				Writable: []string{work}, Workdir: work, Self: self,
 			})
 			if err != nil {
@@ -71,9 +71,9 @@ func TestStartVanishingSocket(t *testing.T) {
 		return tries, out.String()
 	}
 
-	script := bin + " dial-unix " + stays + "; [ -e /proc/self/fd/3 ] && echo LEAK; echo done"
+	script := `"$1" dial-unix "$2"; [ -e /proc/self/fd/3 ] && echo LEAK; echo done`
 	// Other programs' sockets may vanish too, so there can be more tries.
-	tries, out := run(true, script)
+	tries, out := run(true, script, bin, stays)
 	if tries < 2 || !strings.Contains(out, "dial-unix failed") || !strings.HasSuffix(out, "done\n") {
 		t.Errorf("%d tries: %s", tries, out)
 	}
@@ -85,7 +85,7 @@ func TestStartVanishingSocket(t *testing.T) {
 	}
 	// A command that fails by itself is not run again.
 	count := filepath.Join(work, "count")
-	if _, out = run(false, "echo x >> "+count+"; exit 1"); out != "" {
+	if _, out = run(false, `echo x >> "$1"; exit 1`, count); out != "" {
 		t.Errorf("output %q", out)
 	}
 	if b, _ := os.ReadFile(count); string(b) != "x\n" {
@@ -93,31 +93,69 @@ func TestStartVanishingSocket(t *testing.T) {
 	}
 }
 
-func TestMasksChanged(t *testing.T) {
-	dir := t.TempDir()
-	f := filepath.Join(dir, "f")
-	args := []string{"bwrap", "--ro-bind", "/dev/null", f, "--", "x", "--ro-bind", "/dev/null", "/not/an/option"}
-	if err := os.WriteFile(f, nil, 0o600); err != nil {
+// A DenyRead file that goes away is not a reason to try again: the new try
+// would not cover it if it came back.
+func TestStartDenyReadGone(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil || runtime.GOOS != "linux" {
+		t.Skip("linux with bwrap only")
+	}
+	self, _ := os.Executable()
+	dir := homeDir(t)
+	key, sock := filepath.Join(dir, "key"), filepath.Join(dir, "sock")
+	if err := os.WriteFile(key, []byte("secret-a"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := statMasks(args)
-	if len(before) != 1 || masksChanged(before) {
-		t.Errorf("unchanged file: %v", before)
-	}
-	// Replaced by another file of the same name.
-	if err := os.WriteFile(f+"2", nil, 0o600); err != nil {
+	l, err := net.Listen("unix", sock)
+	if err != nil {
 		t.Fatal(err)
 	}
+	tries := 0
+	var out bytes.Buffer
+	cmd, err := Start(func() (*Cmd, error) {
+		tries++
+		cmd, err := Command(Spec{Command: []string{"echo", "ran"}, DenyRead: []string{key}, Workdir: "/tmp", Self: self})
+		l.Close()
+		os.Remove(key)
+		if cmd != nil {
+			cmd.Stdout = &out
+		}
+		return cmd, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || tries != 1 || out.Len() != 0 {
+		t.Errorf("%d tries, %v, output %q", tries, err, out.String())
+	}
+}
+
+func TestChanged(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "f")
+	write := func(p string) {
+		t.Helper()
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !changed(statAll([]string{f})) {
+		t.Error("a file that was gone right after it was listed")
+	}
+	write(f)
+	before := statAll([]string{f})
+	if changed(before) {
+		t.Error("the same file")
+	}
+	write(f + "2")
 	if err := os.Rename(f+"2", f); err != nil {
 		t.Fatal(err)
 	}
-	if !masksChanged(before) {
+	if !changed(before) {
 		t.Error("a replaced file was not noticed")
 	}
 	if err := os.Remove(f); err != nil {
 		t.Fatal(err)
 	}
-	if !masksChanged(before) || !masksChanged(statMasks(args)) {
+	if !changed(before) {
 		t.Error("a removed file was not noticed")
 	}
 }

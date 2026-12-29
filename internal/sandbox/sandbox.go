@@ -15,6 +15,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,7 +101,8 @@ func (s Spec) Plan(goos string) Endpoints {
 }
 
 // Command returns the command wrapped in the sandbox for this OS.
-func Command(s Spec) (*exec.Cmd, error) {
+func Command(s Spec) (*Cmd, error) {
+	out := &Cmd{}
 	if len(s.Command) == 0 {
 		return nil, errors.New("empty command")
 	}
@@ -111,7 +113,11 @@ func Command(s Spec) (*exec.Cmd, error) {
 		if s.hostSockets, err = hostSockets(); err != nil {
 			return nil, err
 		}
+		// Before the arguments are made: a later change is noticed by Start.
+		out.sockets, out.denied = statAll(s.hostSockets), statAll(s.DenyRead)
+		maps.DeleteFunc(out.denied, func(_ string, st os.FileInfo) bool { return st == nil })
 		argv, err = LinuxArgs(s)
+		out.initEnd = len(argv) - len(s.Command) - 1 // the "--" before the command
 	case "darwin":
 		argv, err = DarwinArgs(s)
 	default:
@@ -124,10 +130,10 @@ func Command(s Spec) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sandbox tool %s not found (it is required; nsctl never runs without a sandbox): %w", argv[0], err)
 	}
-	cmd := exec.Command(bin, argv[1:]...)
-	cmd.Env = s.Env
-	cmd.Dir = s.Workdir
-	return cmd, nil
+	out.Cmd = exec.Command(bin, argv[1:]...)
+	out.Env = s.Env
+	out.Dir = s.Workdir
+	return out, nil
 }
 
 // LinuxArgs builds the bwrap command line.

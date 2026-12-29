@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,6 +186,7 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 		delete(r.m, run.ID)
 		r.mu.Unlock()
 		_ = os.RemoveAll(r.dir(run.ID))
+		close(run.done)
 		return nil, err
 	}
 
@@ -206,23 +208,33 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 			ports.close()
 		}
 	}
-	cmd, err := sandbox.Start(func() (*exec.Cmd, error) {
+	var out io.Writer = &capped{f: f, left: r.s.cfg.MaxLogBytes}
+	if interactive {
+		// The output goes to the person's terminal only.
+		fmt.Fprintf(f, "nsctl: interactive session in a terminal; its output is not recorded\n")
+		out = l.Terminal.Stderr
+	}
+	tries := 0
+	cmd, err := sandbox.Start(func() (*sandbox.Cmd, error) {
+		r.mu.Lock()
+		stopped := run.why != ""
+		r.mu.Unlock()
+		if stopped {
+			return nil, errStopped
+		}
+		if tries++; tries > 1 {
+			fmt.Fprintf(out, "nsctl: a socket of another program went away while the sandbox was set up; starting again\n")
+		}
 		cmd, err := r.s.agentCommand(rt, ns, a, l, run.ID, ports)
 		if err != nil {
 			return nil, err
 		}
-		if err := f.Truncate(0); err != nil { // what bwrap said in an earlier try
-			return nil, err
-		}
 		if interactive {
-			// The output goes to the person's terminal only.
-			fmt.Fprintf(f, "nsctl: interactive session in a terminal; its output is not recorded\n")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = l.Terminal.Stdin, l.Terminal.Stdout, l.Terminal.Stderr
 			// A session of its own, so the terminal's job control and the
 			// nsctl process's own terminal (if any) do not get mixed up.
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		} else {
-			out := &capped{f: f, left: r.s.cfg.MaxLogBytes}
 			cmd.Stdout, cmd.Stderr = out, out
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			// A process left behind may hold the output open: do not wait
@@ -238,13 +250,14 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 	}
 	r.mu.Lock()
 	run.cmd = cmd
+	stopped := run.why != "" // end was called before there was a process
 	r.save(run)
 	r.mu.Unlock()
 	r.s.log.Write(audit.Event{Namespace: ns.Name, Kind: "run", Principal: principal, Action: "start", Target: a.Name + "/" + run.ID, Allowed: true, Reason: run.Mode})
 
 	var timer *time.Timer // nil for interactive runs: no timeout
 	if !interactive {
-		timer = time.AfterFunc(limit, func() { r.end(run, "timeout") })
+		timer = time.AfterFunc(time.Until(*run.Deadline), func() { r.end(run, "timeout") })
 	}
 	go func() {
 		err := cmd.Wait()
@@ -281,8 +294,13 @@ func (r *runs) start(ns *spec.Namespace, agentName, principal string, l launch) 
 		r.s.log.Write(audit.Event{Namespace: run.Namespace, Kind: "run", Principal: run.Principal, Action: "end", Target: run.Agent + "/" + run.ID, Allowed: true, Reason: run.State})
 		close(run.done)
 	}()
+	if stopped {
+		go r.kill(run)
+	}
 	return run, nil
 }
+
+var errStopped = errors.New("stopped before it started")
 
 // outputGrace is how long a run's output is still read after the agent ended.
 const outputGrace = 5 * time.Second
@@ -291,13 +309,22 @@ const outputGrace = 5 * time.Second
 // On macOS also to processes that left the group, as far as they can be found.
 func (r *runs) end(x *Run, why string) {
 	r.mu.Lock()
-	if x.State != StateRunning || x.cmd == nil || x.why != "" {
+	if x.State != StateRunning || x.why != "" {
 		r.mu.Unlock()
 		return
 	}
 	x.why = why
-	pid := x.cmd.Process.Pid
+	starting := x.cmd == nil
 	r.mu.Unlock()
+	if starting { // start sees why, and gives up or calls kill
+		<-x.done
+		return
+	}
+	r.kill(x)
+}
+
+func (r *runs) kill(x *Run) {
+	pid := x.cmd.Process.Pid
 	var left []proc
 	if r.s.goos == "darwin" {
 		left = descendants(listProcs(), pid)
