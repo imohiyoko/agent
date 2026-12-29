@@ -67,21 +67,6 @@ type Server struct {
 	errc   chan error
 }
 
-// checkOverlap refuses writable paths that contain, or are inside, the nsctl
-// state directory or the secrets file.
-func checkOverlap(cfg *Config, set *spec.Set) error {
-	for _, name := range set.Names() {
-		for _, d := range set.Namespaces[name].Filesystem.Writable {
-			for _, p := range []string{cfg.StateDir, cfg.SecretsFile} {
-				if isInside(d, p) || isInside(p, d) {
-					return fmt.Errorf("namespace %s: writable path %s overlaps %s", name, d, p)
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // nsSet returns the current declarations.
 func (s *Server) nsSet() *spec.Set { return s.setp.Load() }
 
@@ -91,7 +76,7 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOverlap(cfg, set); err != nil {
+	if err := CheckWritable(cfg, set); err != nil {
 		return nil, err
 	}
 	self, err := os.Executable()
@@ -118,6 +103,12 @@ func New(cfg *Config) (*Server, error) {
 		nss:     map[string]*nsRuntime{},
 	}
 	s.setp.Store(set)
+	if dir := cfg.secretsDir(&spec.Namespace{}); dir != "" {
+		// It must exist to be hidden: the secrets may be added later.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
 	s.runs = newRuns(s)
 	if err := s.runs.load(); err != nil {
 		return nil, err
@@ -246,7 +237,7 @@ func (s *Server) Reload() (ReloadResult, error) {
 	if err != nil {
 		return res, err
 	}
-	if err := checkOverlap(s.cfg, set); err != nil {
+	if err := CheckWritable(s.cfg, set); err != nil {
 		return res, err
 	}
 	s.mu.Lock()
@@ -362,7 +353,7 @@ func getenvDefault(k, d string) string {
 func (s *Server) sandboxSpec(rt *nsRuntime, ns *spec.Namespace, withMCP bool) sandbox.Spec {
 	sp := sandbox.Spec{
 		Writable:    append([]string{}, ns.Filesystem.Writable...),
-		DenyRead:    append(append([]string{}, ns.Filesystem.DenyRead...), s.cfg.AlwaysHidden()...),
+		DenyRead:    append(append([]string{}, ns.Filesystem.DenyRead...), s.cfg.hidden(ns)...),
 		ProxySocket: rt.proxySock,
 		ProxyPort:   rt.proxyPort,
 		Self:        s.self,
@@ -378,6 +369,9 @@ func (s *Server) mcpCommand(rt *nsRuntime, srv *spec.MCPServer) (*exec.Cmd, erro
 	_, ns := s.current(rt.name())
 	if ns == nil {
 		return nil, errors.New("namespace removed")
+	}
+	if err := s.cfg.checkWritable(ns, s.nsSet()); err != nil {
+		return nil, err
 	}
 	sp := s.sandboxSpec(rt, ns, false)
 	sp.Command = srv.Command
@@ -451,6 +445,9 @@ func promptArg(p string) string {
 // agentCommand prepares a sandboxed agent run. ports are the run's own ports,
 // or nil to use the namespace's.
 func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, l launch, runID string, ports *runPorts) (*exec.Cmd, error) {
+	if err := s.cfg.checkWritable(ns, s.nsSet()); err != nil {
+		return nil, err
+	}
 	sp := s.sandboxSpec(rt, ns, len(ns.MCP.Servers) > 0)
 	if ports != nil {
 		sp.ProxyPort, sp.MCPPort = ports.proxy, ports.mcp

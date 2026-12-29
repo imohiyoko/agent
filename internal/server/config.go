@@ -40,6 +40,8 @@ type Config struct {
 
 	// Home is used to expand "~" (not part of the YAML).
 	Home string `yaml:"-"`
+	// Path is where the config was read from (not part of the YAML).
+	Path string `yaml:"-"`
 }
 
 // LoadConfig reads the config file. Relative paths are relative to the
@@ -59,8 +61,10 @@ func LoadConfig(path string) (*Config, error) {
 	if err := dec.Decode(c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	base, _ := filepath.Abs(filepath.Dir(path))
-	c.resolve(base)
+	if c.Path, err = filepath.Abs(path); err != nil {
+		return nil, err
+	}
+	c.resolve(filepath.Dir(c.Path))
 	return c, c.Validate()
 }
 
@@ -152,8 +156,3 @@ func (c *Config) TokensFile() string { return filepath.Join(c.PrivateDir(), "tok
 
 // AuditDir is where audit logs are written.
 func (c *Config) AuditDir() string { return filepath.Join(c.PrivateDir(), "audit") }
-
-// AlwaysHidden are paths no sandbox may read.
-func (c *Config) AlwaysHidden() []string {
-	return []string{c.PrivateDir(), c.SecretsFile}
-}

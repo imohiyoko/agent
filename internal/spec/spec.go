@@ -370,8 +370,8 @@ func (ns *Namespace) Validate(home string) error {
 		if !filepath.IsAbs(ns.Filesystem.Writable[i]) {
 			bad("filesystem.writable[%d]: %q must be an absolute path or start with ~/", i, p)
 		}
-		if clean := filepath.Clean(ns.Filesystem.Writable[i]); clean == "/" || clean == home {
-			bad("filesystem.writable[%d]: %q is too broad", i, p)
+		if TooBroad(ns.Filesystem.Writable[i], home) {
+			bad("filesystem.writable[%d]: %q is too broad, or holds files that run outside the sandbox; give a directory of its own", i, p)
 		}
 	}
 	for i, p := range ns.Filesystem.DenyRead {

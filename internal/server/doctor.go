@@ -157,9 +157,12 @@ func Doctor(c *Config, w io.Writer) int {
 				line("fail", "%s: mcp server %s: command %s not found", name, m.Name, m.Command[0])
 			}
 		}
-		for _, d := range ns.Filesystem.Writable {
-			if isInside(d, c.StateDir) || isInside(c.StateDir, d) {
-				line("fail", "%s: writable path %s overlaps the state directory", name, d)
+		if err := c.checkWritable(ns, set); err != nil {
+			line("fail", "%v", err)
+		}
+		if runtime.GOOS == "linux" {
+			for _, msg := range hidingProblems(c, ns) {
+				line("warn", "%s: %s", name, msg)
 			}
 		}
 	}
@@ -167,6 +170,21 @@ func Doctor(c *Config, w io.Writer) int {
 		line("ok", "no problems found")
 	}
 	return fails
+}
+
+// hidingProblems finds paths that are hidden only as single files. On Linux
+// such a mask is lost when the file is replaced while an agent runs.
+func hidingProblems(c *Config, ns *spec.Namespace) []string {
+	var out []string
+	if c.secretsDir(ns) == "" {
+		out = append(out, fmt.Sprintf("secrets_file %s is not in a directory of its own; a running agent could read it after it is changed (move it to a directory that holds nothing else)", c.SecretsFile))
+	}
+	for _, p := range ns.Filesystem.DenyRead {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			out = append(out, fmt.Sprintf("deny_read %s is a file; a running agent could read it after it is replaced (hide its directory instead)", p))
+		}
+	}
+	return out
 }
 
 func isInside(p, dir string) bool {

@@ -29,7 +29,7 @@ export NSCTL_TOKEN=<トークン>
 ./nsctl shell personal                                  # 対話で使う(nsctl serve と同じ機械・同じ利用者)
 ```
 
-認証情報の値は `~/.config/nsctl/secrets.yaml`(`chmod 600`)に置く。リポジトリには入れない。`nsctl secret set <namespace>/<name>` で入れると、値は画面にも履歴にも残らない(`nsctl secret list` は名前だけを出す)。
+認証情報の値は `~/.config/nsctl/secrets.yaml`(`chmod 600`)に置く。別の場所にするときも、ほかに何も置かない専用のディレクトリに置く。リポジトリには入れない。`nsctl secret set <namespace>/<name>` で入れると、値は画面にも履歴にも残らない(`nsctl secret list` は名前だけを出す)。
 
 ```yaml
 research/anthropic: env:ANTHROPIC_API_KEY
