@@ -181,16 +181,13 @@ func decision(srv *spec.MCPServer, m *message) string {
 	case m.Method == "tools/list":
 		return ""
 	case m.Method == "tools/call":
-		var p struct {
-			Name string `json:"name"`
-		}
-		_ = json.Unmarshal(m.Params, &p)
+		name := toolName(m)
 		for _, t := range srv.Tools {
-			if t == p.Name {
+			if t == name {
 				return ""
 			}
 		}
-		return "tool " + p.Name + " is not allowed in this namespace"
+		return "tool " + name + " is not allowed in this namespace"
 	case strings.HasPrefix(m.Method, "resources/"):
 		if srv.AllowResources {
 			return ""
@@ -294,15 +291,18 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, srv *spec.MCPServ
 	}
 }
 
+// toolName returns the tool a tools/call names, or "". Only the exact key
+// "name" counts (a struct field would also match "Name").
 func toolName(m *message) string {
 	if m.Method != "tools/call" {
 		return ""
 	}
-	var p struct {
-		Name string `json:"name"`
+	var p map[string]json.RawMessage
+	var name string
+	if json.Unmarshal(m.Params, &p) != nil || json.Unmarshal(p["name"], &name) != nil {
+		return ""
 	}
-	_ = json.Unmarshal(m.Params, &p)
-	return p.Name
+	return name
 }
 
 // filterTools removes tools that are not allowed from a tools/list result.

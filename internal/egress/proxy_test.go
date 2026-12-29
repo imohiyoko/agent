@@ -111,6 +111,8 @@ func TestCredentialRoute(t *testing.T) {
 		{"POST", "http://gh.creds.internal/repos/me/x"},
 		{"GET", "http://gh.creds.internal/repos/other/x"},
 		{"GET", "http://gh.creds.internal/repos/me/../../admin"},
+		{"GET", "http://gh.creds.internal/repos/me%3F/../../admin"},
+		{"GET", "http://gh.creds.internal/repos/me%23/../../admin"},
 		{"GET", "http://nope.creds.internal/repos/me/x"},
 	} {
 		gotAuth = ""
@@ -259,6 +261,8 @@ func TestCredentialRouteByPath(t *testing.T) {
 		"/creds/gh/repos/other/x",         // not in the rules
 		"/creds/gh/repos/me/../../admin",  // traversal
 		"/creds/gh/repos/me/%2e%2e/admin", // encoded traversal
+		"/creds/gh/repos/me%3F/../../x",   // traversal behind an encoded ?
+		"/creds/gh/repos/me%23/../../x",   // traversal behind an encoded #
 		"/creds/nope/repos/me/x",          // no such route
 		"/creds/gw/repos/me/x",            // only for the MCP gateway
 		"/creds/",                         // no route
