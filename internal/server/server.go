@@ -429,11 +429,21 @@ func (l launch) argv(a *spec.Agent) []string {
 	out := make([]string, 0, len(a.Command))
 	for _, arg := range a.Command {
 		if arg == spec.PromptPlaceholder {
-			arg = l.Prompt
+			arg = promptArg(l.Prompt)
 		}
 		out = append(out, arg)
 	}
 	return out
+}
+
+// promptArg keeps an agent's command line parser from reading a prompt as one
+// of its options ("--dangerously-..."): a prompt that starts with "-" gets a
+// space in front. A model reads both the same.
+func promptArg(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return " " + p
+	}
+	return p
 }
 
 // agentCommand prepares a sandboxed agent run.
@@ -471,8 +481,7 @@ func (s *Server) agentCommand(rt *nsRuntime, ns *spec.Namespace, a *spec.Agent, 
 	).Replace
 	var argv []string
 	for i, arg := range l.argv(a) {
-		// The prompt is used as given; only the declared arguments are
-		// templates.
+		// The prompt is not a template; only the declared arguments are.
 		if l.Terminal == nil && a.Command[i] == spec.PromptPlaceholder {
 			argv = append(argv, arg)
 			continue
