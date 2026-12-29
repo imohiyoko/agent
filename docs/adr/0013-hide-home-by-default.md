@@ -51,7 +51,8 @@ filesystem:
 ## 確認の状態(2026-12-29)
 
 - **確認済み**(Linux、bwrap 0.9.0、テストを実行した結果): 鍵、HOME の直下、ほかの作業場所が読めないこと。`readable` の中のコマンドがリンク経由で動くこと。`deny_read` が勝つこと。
-- **未確認**: macOS の実機(CI で確かめる)。本物の Claude Code・Codex CLI などを HOME に入れた形での動作。
+- **確認済み**(GitHub Actions の macOS、[PR 19](https://github.com/imohiyoko/agent/pull/19) の CI、`TestHomeIsHidden`): 上と同じこと。
+- **未確認**: 本物の Claude Code・Codex CLI などを HOME に入れた形での動作。
 
 ## 検討した代替案
 

@@ -49,7 +49,8 @@
 ## 確認の状態(2026-12-29)
 
 - **確認済み**(出典: [XNU のソース](https://github.com/apple-oss-distributions/xnu)の `bsd/netinet/in_pcb.h`、`bsd/netinet/in_pcblist.c`、`bsd/sys/socketvar.h`、main ブランチ、2026-12-29 に確認): 接続の一覧の形と、持ち主の利用者が入ること。
-- **未確認**: macOS の実機での動作(CI で確かめてから書き直す)。
+- **確認済み**(GitHub Actions の macOS、[PR 18](https://github.com/imohiyoko/agent/pull/18) の CI、`TestDarwinRun`): 同じ利用者の agent が proxy と gateway を使えること。止めた実行の、別のセッションの子プロセスが止まること。自分で終わった実行の残りが、proxy を使えないこと。
+- **未確認**: 別の利用者からの接続を断ること(`TestDarwinOtherUser`)。`sudo` で別の利用者になれないと飛ばすテストで、CI のログからは動いたかどうかが分からない。
 
 ## 検討した代替案
 
