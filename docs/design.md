@@ -40,7 +40,7 @@ nsctl serve ── API(トークンで認証、namespace ごとの役割で認�
 | `internal/spec/` | 宣言の読み込みと検査。ほかの部品を知らない |
 | `internal/auth/` | API のトークン(認証)と、役割による認可(ADR 0003) |
 | `internal/egress/` | namespace ごとの proxy と認証情報の経路(ADR 0002) |
-| `internal/sandbox/` | macOS(`sandbox-exec`)と Linux(`bwrap`)のサンドボックス(ADR 0002) |
+| `internal/sandbox/` | macOS(`sandbox-exec`)と Linux(`bwrap`)のサンドボックス(ADR 0002、0010) |
 | `internal/mcpgw/` | namespace ごとの MCP gateway(ADR 0004) |
 | `internal/server/` | 上を組み合わせる。namespace ごとの入口、実行の管理、API |
 | `internal/secrets/`、`internal/audit/` | 秘密の値の取り出しと、監査ログ |

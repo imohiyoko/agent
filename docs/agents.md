@@ -26,6 +26,7 @@ agent や MCP server のコマンドは、前もって入れておく。サン�
   - Gemini CLI のように、http を loopback でしか許さない agent にも使える。
 - `NO_PROXY=127.0.0.1,localhost` が入っている。loopback(proxy と gateway)には直接繋ぐ。サンドボックスの中から loopback で届くのは、その namespace の proxy と gateway だけ。
 - MCP の gateway の tool の制限は、どの agent から使っても同じ。
+- 外で動くサービスには繋がらない([ADR 0010](adr/0010-hide-host-services-from-the-sandbox.md))。Linux では Docker や ssh-agent の socket、macOS では Keychain・クリップボード・`open` が使えない。macOS では、証明書の検証を OS に任せるプログラム(Go で書かれた `gh` など)の HTTPS も失敗する。
 
 `nsctl doctor` は、agent の env の値を見て、次のときに警告する。
 

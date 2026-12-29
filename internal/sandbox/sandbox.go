@@ -2,9 +2,11 @@
 //
 //   - Linux: bwrap with its own network namespace. The only ways out are the
 //     namespace's unix sockets (proxy, MCP), which `nsctl sandbox-init`
-//     exposes inside as 127.0.0.1:3128 and 127.0.0.1:3129.
-//   - macOS: sandbox-exec with a Seatbelt profile that only allows outbound
-//     connections to the namespace's own loopback ports.
+//     exposes inside as 127.0.0.1:3128 and 127.0.0.1:3129. The host's own
+//     unix sockets are hidden.
+//   - macOS: sandbox-exec with a Seatbelt profile that denies by default and
+//     only allows outbound connections to the namespace's own loopback ports
+//     and lookups of a few system services.
 //
 // If the sandbox cannot be set up, Command returns an error. It never falls
 // back to running the command without a sandbox.
@@ -52,6 +54,9 @@ type Spec struct {
 
 	// Self is the nsctl binary (Linux only, for sandbox-init).
 	Self string
+
+	// hostSockets are socket files to hide (Linux only, set by Command).
+	hostSockets []string
 }
 
 // Endpoints tells the caller what addresses the sandboxed command sees.
@@ -99,6 +104,9 @@ func Command(s Spec) (*exec.Cmd, error) {
 	var err error
 	switch runtime.GOOS {
 	case "linux":
+		if s.hostSockets, err = hostSockets(); err != nil {
+			return nil, err
+		}
 		argv, err = LinuxArgs(s)
 	case "darwin":
 		argv, err = DarwinArgs(s)
@@ -132,6 +140,8 @@ func LinuxArgs(s Spec) ([]string, error) {
 		"--proc", "/proc",
 		"--tmpfs", "/tmp",
 	}
+	// Before the writable paths, so one declared under /run is still there.
+	a = append(a, hideHostSockets(s.hostSockets, s.Writable)...)
 	for _, w := range s.Writable {
 		if _, err := os.Stat(w); err != nil {
 			return nil, fmt.Errorf("writable path %s: %w", w, err)
@@ -182,12 +192,48 @@ func DarwinArgs(s Spec) ([]string, error) {
 	return append([]string{"sandbox-exec", "-p", prof}, s.Command...), nil
 }
 
-// DarwinProfile builds the Seatbelt profile.
+// darwinServices are the Mach services a sandboxed process may talk to. They
+// run outside the sandbox, so each one must be unable to start programs, hand
+// out secrets or connect to the network for the caller. Left out on purpose:
+//   - launchservicesd, lsd, Apple events: start or drive other programs
+//   - SecurityServer, securityd: Keychain items
+//   - trustd, ocspd: fetch URLs named in a certificate, around the proxy
+//   - dnssd, mDNSResponder: DNS queries, around the proxy
+//   - pasteboard: the person's clipboard
+//   - cfprefsd: other programs' preferences
+var darwinServices = []string{
+	"com.apple.system.opendirectoryd.libinfo",    // user and group names
+	"com.apple.system.opendirectoryd.membership", // group membership
+	"com.apple.bsd.dirhelper",                    // the per-user temporary directory
+	"com.apple.system.logger",                    // syslog
+	"com.apple.logd",                             // os_log
+	"com.apple.system.notification_center",       // notify(3), used by libc for time zones
+	"com.apple.SystemConfiguration.configd",      // network settings; some HTTP clients crash without it
+	"com.apple.FSEvents",                         // file watching
+}
+
+// DarwinProfile builds the Seatbelt profile. It denies by default, so what a
+// new macOS adds is denied too.
 func DarwinProfile(s Spec) (string, error) {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	w("(version 1)")
-	w("(allow default)")
+	w("(deny default)")
+	w(";; the agent's own processes")
+	w("(allow process-exec process-fork)")
+	w("(allow signal (target same-sandbox))")
+	w("(allow process-info* (target same-sandbox))")
+	w("(allow sysctl-read)")
+	w("(allow ipc-posix-shm* ipc-posix-sem*)")
+	w(";; files: readable unless hidden below")
+	w("(allow file-read* file-map-executable)")
+	w(`(allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$"))`)
+	w(";; system services: only these (ADR 0010)")
+	w("(allow mach-lookup")
+	for _, n := range darwinServices {
+		w("  (global-name %q)", n)
+	}
+	w(")")
 	w(";; network: only this namespace's own loopback ports")
 	w("(deny network*)")
 	w(`(allow network-bind (local ip "localhost:*"))`)
